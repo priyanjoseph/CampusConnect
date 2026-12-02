@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CampusConnect | School ERP</title>
+    
+    <!-- Meta branding and SEO -->
+    <meta name="application-name" content="CampusConnect" />
+    <meta name="description" content="CampusConnect is an intelligent school management platform connecting administrators, teachers, students and parents through one unified ERP system. Connecting Schools. Empowering Education." />
+    <meta property="og:title" content="CampusConnect | School ERP" />
+    <meta property="og:description" content="Connecting Schools. Empowering Education. An Intelligent, Unified School Management Platform." />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="/campusconnect_logo.png" />
+    <meta name="theme-color" content="#FFFFFF" />
+
+    <!-- Favicon & Touch Icons - Supplied Brand Asset on Pure White Background -->
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/campusconnect_icon_192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/campusconnect_favicon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    
+    <!-- Theme pre-hydration to prevent flash of unstyled theme -->
+    <script>
+      (function() {
+        var theme = localStorage.getItem('campusconnect_theme') || localStorage.getItem('nuvox_theme');
+        if (theme === 'dark' || (!theme && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.classList.add('dark');
+        } else {
+          document.documentElement.classList.remove('dark');
+        }
+      })();
+    </script>
+  </head>
+  <body class="bg-[#FAF7F0] text-[#1D2B20] antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,71 @@
+# Environments and tools
+venv/
+.venv/
+tools/
+scratch/
+.pytest_cache/
+__pycache__/
+*.pyc
+coverage/
+.coverage
+htmlcov/
+*.log
+
+# Environment configuration files
+.env
+.env.*
+.env.local
+.env.development
+.env.production
+!.env.example
+!.env.production.example
+!backend/.env.example
+!frontend/.env.example
+
+# TLS private keys & certificates
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+nginx/ssl/*
+!nginx/ssl/.gitkeep
+!nginx/ssl/README.md
+
+# Java / Maven
+**/target/
+.m2/
+*.class
+
+# Node / Frontend
+**/node_modules/
+**/dist/
+.vite/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Databases & local stores / backups
+*.db
+*.db.*
+*.sqlite
+*.sqlite3
+*.sqlite.*
+*.backup*
+backups/
+mysql_backup_*.sql
+*.sql.gz
+
+# Playwright & test artifacts
+playwright-report/
+test-results/
+audit_screenshots/
+audit_report_playwright.json
+
+# IDE & OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
