@@ -1,19 +1,27 @@
 # Environments and tools
 venv/
 .venv/
-tools/
+env/
+project-resources/tools/
 scratch/
 .pytest_cache/
 __pycache__/
-*.pyc
+*.py[cod]
+*.pyd
 coverage/
 .coverage
 htmlcov/
+logs/
 *.log
+*.tmp
+*.bak
+*.orig
+extracted_*.txt
 
 # Environment configuration files
 .env
 .env.*
+*.env.backup*
 .env.local
 .env.development
 .env.production
@@ -26,24 +34,29 @@ htmlcov/
 *.pem
 *.key
 *.crt
+*.csr
 *.p12
 *.pfx
-nginx/ssl/*
-!nginx/ssl/.gitkeep
-!nginx/ssl/README.md
+*.jks
+project-resources/nginx/ssl/*
+!project-resources/nginx/ssl/.gitkeep
+!project-resources/nginx/ssl/README.md
 
 # Java / Maven
 **/target/
+**/build/
 .m2/
 *.class
 
 # Node / Frontend
 **/node_modules/
 **/dist/
+dist-ssr/
 .vite/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+pnpm-debug.log*
 
 # Databases & local stores / backups
 *.db
@@ -52,19 +65,27 @@ yarn-error.log*
 *.sqlite3
 *.sqlite.*
 *.backup*
-backups/
+project-resources/backups/
 mysql_backup_*.sql
 *.sql.gz
+*.sql.bak
+*.dump
 
 # Playwright & test artifacts
 playwright-report/
+playwright/.cache/
 test-results/
 audit_screenshots/
 audit_report_playwright.json
+pytest_report.*
+project-resources/testing/generated/
 
 # IDE & OS
 .idea/
 .vscode/
+.vs/
+*.iml
+*.suo
 *.swp
 .DS_Store
 Thumbs.db

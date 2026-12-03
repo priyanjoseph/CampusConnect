@@ -1,6 +1,6 @@
 # TLS / SSL Certificate Mount Directory
 
-This directory is mounted read-only into `/etc/nginx/ssl/` by `docker-compose.production.yml`.
+This directory (`./project-resources/nginx/ssl/`) is mounted read-only into `/etc/nginx/ssl/` by `docker-compose.production.yml`.
 
 ## Required Files Before Starting Production Stack
 

@@ -1,7 +1,10 @@
+import os
 import urllib.request
 import urllib.error
 import json
 import re
+
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 BASE_URL_PROXY = "http://127.0.0.1:5173/api/v1"
 BASE_URL_DIRECT = "http://127.0.0.1:8000/api/v1"
@@ -30,7 +33,7 @@ def http_request(url, method="GET", data=None, headers=None):
 
 def test_student_and_accountant_frontend_rules():
     print("\n--- 1. Testing Student & Accountant Frontend Navigation & Route Rules ---")
-    with open("frontend/src/config/navigation.ts", "r", encoding="utf-8") as f:
+    with open(os.path.join(ROOT_DIR, "frontend/src/config/navigation.ts"), "r", encoding="utf-8") as f:
         nav = f.read()
 
     # Student Announcements check
@@ -59,7 +62,7 @@ def test_student_and_accountant_frontend_rules():
     print("PASS: Super Admin navigation has Admissions Lifecycle removed")
 
     # App.tsx route guards
-    with open("frontend/src/App.tsx", "r", encoding="utf-8") as f:
+    with open(os.path.join(ROOT_DIR, "frontend/src/App.tsx"), "r", encoding="utf-8") as f:
         app_content = f.read()
 
     adm_match = re.search(r'path="/admissions"[\s\S]*?<ProtectedRoute allowedRoles=\{(\[[^\]]*\])\}>', app_content)
@@ -77,7 +80,7 @@ def test_student_and_accountant_frontend_rules():
     print("PASS: /operations route correctly blocks Accountant and allows Super Admin / Admin")
 
     # CommunicationPage role-based direct messages removal
-    with open("frontend/src/pages/communication/CommunicationPage.tsx", "r", encoding="utf-8") as f:
+    with open(os.path.join(ROOT_DIR, "frontend/src/pages/communication/CommunicationPage.tsx"), "r", encoding="utf-8") as f:
         comm = f.read()
     assert "'STUDENT'" in comm and "'ACCOUNTANT'" in comm, "STUDENT and ACCOUNTANT not in hideDirectMessages"
     print("PASS: CommunicationPage correctly hides Direct Messages for Student and Accountant")

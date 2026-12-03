@@ -2,9 +2,13 @@ import sqlite3
 import shutil
 import os
 
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+GENERATED_DIR = os.path.join(ROOT_DIR, "project-resources", "testing", "generated")
+
 def test_backup_restore():
-    src = "nuvox_school.db"
-    backup = "nuvox_school.db.bak"
+    os.makedirs(GENERATED_DIR, exist_ok=True)
+    src = os.path.join(ROOT_DIR, "nuvox_school.db")
+    backup = os.path.join(GENERATED_DIR, "nuvox_school.db.bak")
     assert os.path.exists(src), f"Source database {src} does not exist"
     
     # 1. Create cold snapshot backup
@@ -31,7 +35,7 @@ def test_backup_restore():
     print(f"[BACKUP TEST] Verification: {org_count} Org, {campus_count} Campuses, {user_count} Users")
     
     # 3. Simulate restoration to a target restoration DB
-    restore_target = "nuvox_restored.db"
+    restore_target = os.path.join(GENERATED_DIR, "nuvox_restored.db")
     shutil.copyfile(backup, restore_target)
     conn_restored = sqlite3.connect(restore_target)
     cur_res = conn_restored.cursor()

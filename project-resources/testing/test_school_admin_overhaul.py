@@ -1,11 +1,18 @@
+import os
+import sys
 import re
 import json
 from fastapi.testclient import TestClient
+
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+
 from backend.app.main import app
 
 def test_frontend_navigation_and_routes():
     # 1. Verify Campuses removed from ADMIN navigation
-    with open("frontend/src/config/navigation.ts", "r", encoding="utf-8") as f:
+    with open(os.path.join(ROOT_DIR, "frontend/src/config/navigation.ts"), "r", encoding="utf-8") as f:
         nav_content = f.read()
 
     # In ADMIN navigation block, adm-campuses should NOT exist
@@ -26,7 +33,7 @@ def test_frontend_navigation_and_routes():
     assert "pa-students" in sa_match.group(1)
 
     # 2. Check App.tsx route permissions
-    with open("frontend/src/App.tsx", "r", encoding="utf-8") as f:
+    with open(os.path.join(ROOT_DIR, "frontend/src/App.tsx"), "r", encoding="utf-8") as f:
         app_content = f.read()
 
     # /campuses must only allow SUPER_ADMIN
@@ -45,7 +52,7 @@ def test_frontend_navigation_and_routes():
     assert "'SCHOOL_ADMIN'" in stu_match.group(1) and "'ADMIN'" in stu_match.group(1)
 
     # 3. Check CommunicationPage.tsx
-    with open("frontend/src/pages/communication/CommunicationPage.tsx", "r", encoding="utf-8") as f:
+    with open(os.path.join(ROOT_DIR, "frontend/src/pages/communication/CommunicationPage.tsx"), "r", encoding="utf-8") as f:
         comm_content = f.read()
 
     assert "hideDirectMessages = user?.roles.some(r => ['TEACHER', 'SCHOOL_ADMIN', 'ADMIN'].includes(r));" in comm_content

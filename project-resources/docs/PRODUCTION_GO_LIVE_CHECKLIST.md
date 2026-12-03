@@ -11,7 +11,7 @@ Complete every sign-off gate sequentially when final deployment approval is gran
 - [ ] `.env.production` created from `.env.production.example` with newly generated secrets (`chmod 600 .env.production`).
 - [ ] Zero `<REPLACE_WITH_...>` placeholders remain in `.env.production`.
 - [ ] `frontend/nginx.production.conf` updated with exact production `server_name`.
-- [ ] CA-issued TLS certificates placed in `./nginx/ssl/fullchain.pem` and `./nginx/ssl/privkey.pem`.
+- [ ] CA-issued TLS certificates placed in `./project-resources/nginx/ssl/fullchain.pem` and `./project-resources/nginx/ssl/privkey.pem`.
 - [ ] Pre-cutover verified MySQL backup archived off-host.
 
 ## Phase B: Build & Startup

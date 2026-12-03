@@ -6,6 +6,10 @@ import urllib.request
 import urllib.error
 import uuid
 
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+
 BASE_URL = "http://127.0.0.1:8000"
 
 def run_persistence_test():

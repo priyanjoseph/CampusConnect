@@ -7,8 +7,11 @@ import json
 import httpx
 from playwright.sync_api import sync_playwright
 
-os.environ["PYTHONPATH"] = "."
-SCREENSHOTS_DIR = os.path.abspath("audit_screenshots")
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+os.environ["PYTHONPATH"] = ROOT_DIR
+SCREENSHOTS_DIR = os.path.join(ROOT_DIR, "project-resources", "testing", "generated", "screenshots")
 os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
 
 results = {

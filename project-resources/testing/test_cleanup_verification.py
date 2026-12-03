@@ -1,8 +1,11 @@
+import os
 import json
 import re
 
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
 def test_teacher_communication_cleanup():
-    with open("frontend/src/pages/communication/CommunicationPage.tsx", "r", encoding="utf-8") as f:
+    with open(os.path.join(ROOT_DIR, "frontend/src/pages/communication/CommunicationPage.tsx"), "r", encoding="utf-8") as f:
         content = f.read()
     
     assert "const isTeacher = user?.roles[0] === 'TEACHER';" in content, "isTeacher check missing"
@@ -13,7 +16,7 @@ def test_teacher_communication_cleanup():
     print("PASS: Teacher Announcements & Communication clean-up verified.")
 
 def test_teacher_attendance_cleanup():
-    with open("frontend/src/pages/attendance/AttendancePage.tsx", "r", encoding="utf-8") as f:
+    with open(os.path.join(ROOT_DIR, "frontend/src/pages/attendance/AttendancePage.tsx"), "r", encoding="utf-8") as f:
         content = f.read()
     
     # Check that "Apply Leave" button was removed
@@ -23,7 +26,7 @@ def test_teacher_attendance_cleanup():
     print("PASS: Teacher Attendance clean-up verified.")
 
 def test_teacher_academics_cleanup():
-    with open("frontend/src/pages/academics/AcademicsPage.tsx", "r", encoding="utf-8") as f:
+    with open(os.path.join(ROOT_DIR, "frontend/src/pages/academics/AcademicsPage.tsx"), "r", encoding="utf-8") as f:
         content = f.read()
     
     assert "const isTeacher = user?.roles[0] === 'TEACHER';" in content, "isTeacher check missing in AcademicsPage"
@@ -35,7 +38,7 @@ def test_teacher_academics_cleanup():
     print("PASS: Teacher Academics (My Classes) clean-up verified.")
 
 def test_super_admin_navigation_cleanup():
-    with open("frontend/src/config/navigation.ts", "r", encoding="utf-8") as f:
+    with open(os.path.join(ROOT_DIR, "frontend/src/config/navigation.ts"), "r", encoding="utf-8") as f:
         content = f.read()
     
     # Extract SUPER_ADMIN navigation block
@@ -78,13 +81,13 @@ def test_super_admin_navigation_cleanup():
     print("PASS: Super Admin navigation 9-module removal verified.")
 
 def test_super_admin_routes_and_protected_route():
-    with open("frontend/src/components/common/ProtectedRoute.tsx", "r", encoding="utf-8") as f:
+    with open(os.path.join(ROOT_DIR, "frontend/src/components/common/ProtectedRoute.tsx"), "r", encoding="utf-8") as f:
         prot_content = f.read()
     
     assert "user.roles.includes('SUPER_ADMIN') ||" not in prot_content, "Hardcoded Super Admin bypass still present in ProtectedRoute!"
     assert "const hasRole = user.roles.some((r) => allowedRoles.includes(r));" in prot_content, "Correct RBAC check missing in ProtectedRoute"
 
-    with open("frontend/src/App.tsx", "r", encoding="utf-8") as f:
+    with open(os.path.join(ROOT_DIR, "frontend/src/App.tsx"), "r", encoding="utf-8") as f:
         app_content = f.read()
 
     # Verify the 9 routes do NOT include SUPER_ADMIN

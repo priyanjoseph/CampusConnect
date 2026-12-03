@@ -7,9 +7,13 @@ import json
 import httpx
 from playwright.sync_api import sync_playwright
 
-os.environ["PYTHONPATH"] = "."
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+os.environ["PYTHONPATH"] = ROOT_DIR
 
-SCREENSHOTS_DIR = os.path.abspath("audit_screenshots")
+GENERATED_DIR = os.path.join(ROOT_DIR, "project-resources", "testing", "generated")
+SCREENSHOTS_DIR = os.path.join(GENERATED_DIR, "screenshots")
 os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
 
 audit_report = {
@@ -286,7 +290,8 @@ def run_audit():
     )
     audit_report["overall_status"] = "PASS" if all_passed else "FAIL"
 
-    report_file = "audit_report_playwright.json"
+    os.makedirs(GENERATED_DIR, exist_ok=True)
+    report_file = os.path.join(GENERATED_DIR, "audit_report_playwright.json")
     with open(report_file, "w", encoding="utf-8") as f:
         json.dump(audit_report, f, indent=2)
 
