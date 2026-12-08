@@ -9,10 +9,19 @@ from backend.app.db.seed import seed_database
 from backend.app.db.seed_erp import seed_erp_database
 from backend.app.api.v1.api import api_router
 
+def should_bootstrap_database(app_settings=settings) -> bool:
+    """Only create tables or seed data in non-test, non-production dev mode when DEV_SEED=true."""
+    return (
+        app_settings.ENVIRONMENT.strip().lower() != "test"
+        and not app_settings.is_production
+        and app_settings.DEV_SEED
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if settings.ENVIRONMENT != "test":
-        # 1. Startup: Create tables if not existing
+    if should_bootstrap_database(settings):
+        # 1. Startup (development + DEV_SEED=true only): Create tables if not existing
         print("[LIFESPAN] Creating database schema tables...")
         Base.metadata.create_all(bind=engine)
 
@@ -25,9 +34,11 @@ async def lifespan(app: FastAPI):
             db.close()
 
         print(f"[LIFESPAN] {settings.PROJECT_NAME} initialized successfully!")
+    elif settings.ENVIRONMENT.strip().lower() != "test":
+        print(f"[LIFESPAN] {settings.PROJECT_NAME} started (schema bootstrap and seeding disabled).")
     yield
     # Shutdown logic
-    if settings.ENVIRONMENT != "test":
+    if settings.ENVIRONMENT.strip().lower() != "test":
         print("[LIFESPAN] Application shutting down cleanly.")
 
 

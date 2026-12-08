@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
     DEBUG: bool = False
     ENABLE_API_DOCS: Optional[bool] = None
+    DEV_SEED: bool = os.getenv("DEV_SEED", "true").lower() == "true"
     
     # Security (Supplied via .env locally; production enforces strict non-default secret via validator)
     SECRET_KEY: str = os.getenv("SECRET_KEY", "")
@@ -60,6 +61,13 @@ class Settings(BaseSettings):
         "DATABASE_URL", 
         "sqlite:///./nuvox_school.db"
     )
+    DB_SSL_ENABLED: Optional[bool] = None
+    DB_SSL_VERIFY: bool = os.getenv("DB_SSL_VERIFY", "true").lower() == "true"
+    DB_SSL_CA: str = os.getenv("DB_SSL_CA", "")
+    DB_POOL_SIZE: int = int(os.getenv("DB_POOL_SIZE", "5"))
+    DB_MAX_OVERFLOW: int = int(os.getenv("DB_MAX_OVERFLOW", "10"))
+    DB_POOL_RECYCLE: int = int(os.getenv("DB_POOL_RECYCLE", "300"))
+    DB_POOL_TIMEOUT: int = int(os.getenv("DB_POOL_TIMEOUT", "30"))
 
     # Redis Cache
     REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
@@ -93,6 +101,13 @@ class Settings(BaseSettings):
         return self.is_production
 
     @property
+    def effective_db_ssl_enabled(self) -> bool:
+        if self.DB_SSL_ENABLED is not None:
+            return self.DB_SSL_ENABLED
+        host = (urlparse(self.DATABASE_URL).hostname or "").lower()
+        return self.is_production or host.endswith("tidbcloud.com")
+
+    @property
     def effective_cors_origins(self) -> List[str]:
         parsed = [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()] if self.CORS_ORIGINS else []
         if self.is_production:
@@ -123,6 +138,10 @@ class Settings(BaseSettings):
         if db_pwd_hash == _INSECURE_DEV_DB_PASS_HASH or "<REPLACE" in self.DATABASE_URL or self.DATABASE_URL.startswith("sqlite"):
             raise ValueError(
                 "PRODUCTION SECURITY ERROR: Production DATABASE_URL must target MySQL with non-default credentials."
+            )
+        if self.DB_SSL_ENABLED is False or not self.DB_SSL_VERIFY:
+            raise ValueError(
+                "PRODUCTION SECURITY ERROR: Verified TLS (DB_SSL_ENABLED=true, DB_SSL_VERIFY=true) is required in production."
             )
         if not self.effective_cors_origins:
             raise ValueError(
