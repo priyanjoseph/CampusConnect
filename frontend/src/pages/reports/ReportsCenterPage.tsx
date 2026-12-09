@@ -91,20 +91,9 @@ export const ReportsCenterPage: React.FC = () => {
   }, [selectedGrade, selectedSection, activeCampus?.id]);
 
   const handleDownloadCsv = (type: string) => {
-    const token = localStorage.getItem('campusconnect_access_token') || localStorage.getItem('nuvox_access_token');
     const campusId = activeCampus?.id || localStorage.getItem('campusconnect_active_campus_id') || 'c-downtown-01';
-    const url = `/api/v1/reports/export/csv?report_type=${type}`;
 
-    fetch(url, {
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'X-Campus-Id': campusId
-      }
-    })
-      .then(res => {
-        if (!res.ok) throw new Error('Download failed');
-        return res.blob();
-      })
+    api.exportReportsCsv(type, campusId)
       .then(blob => {
         const downloadUrl = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -113,6 +102,7 @@ export const ReportsCenterPage: React.FC = () => {
         document.body.appendChild(a);
         a.click();
         a.remove();
+        window.URL.revokeObjectURL(downloadUrl);
         addToast('success', 'Report Exported', `Downloaded ${type} report dataset successfully.`);
       })
       .catch(err => {

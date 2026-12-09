@@ -76,7 +76,7 @@ class ApiService {
     return headers;
   }
 
-  private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+  private async fetchEndpoint(endpoint: string, options: RequestInit = {}): Promise<Response> {
     const url = `${API_BASE}${endpoint}`;
     const headers = { ...this.getHeaders(), ...(options.headers as Record<string, string>) };
 
@@ -127,6 +127,11 @@ class ApiService {
       throw new Error(errorMsg);
     }
 
+    return res;
+  }
+
+  private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+    const res = await this.fetchEndpoint(endpoint, options);
     const result = await res.json();
     if (result && typeof result === 'object' && 'data' in result && result.success === true) {
       return result.data as T;
@@ -838,6 +843,15 @@ class ApiService {
 
   async getFinancialReport(): Promise<FinancialReportData> {
     return this.request<FinancialReportData>('/reports/financial');
+  }
+
+  async exportReportsCsv(reportType: string, campusId?: string): Promise<Blob> {
+    const params = new URLSearchParams({ report_type: reportType });
+    const res = await this.fetchEndpoint(
+      `/reports/export/csv?${params.toString()}`,
+      campusId ? { headers: { 'X-Campus-Id': campusId } } : {}
+    );
+    return res.blob();
   }
 
   // 15. RAG AI School Assistant
