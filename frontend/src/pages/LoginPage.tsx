@@ -322,21 +322,21 @@ export const LoginPage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => handleQuickFill('teacher@campusconnect.edu', 'Teacher123!')}
+              onClick={() => handleQuickFill('teacher@campusconnect.edu', 'Admin123!')}
               className="px-2 py-1 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 transition-colors"
             >
               Teacher
             </button>
             <button
               type="button"
-              onClick={() => handleQuickFill('student@campusconnect.edu', 'Student123!')}
+              onClick={() => handleQuickFill('student@campusconnect.edu', 'Admin123!')}
               className="px-2 py-1 rounded-md bg-teal-50 text-teal-700 border border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800 hover:bg-teal-100 transition-colors"
             >
               Student
             </button>
             <button
               type="button"
-              onClick={() => handleQuickFill('accountant@campusconnect.edu', 'Finance123!')}
+              onClick={() => handleQuickFill('accountant@campusconnect.edu', 'Admin123!')}
               className="px-2 py-1 rounded-md bg-cyan-50 text-cyan-700 border border-cyan-200 dark:bg-cyan-950/40 dark:text-cyan-300 dark:border-cyan-800 hover:bg-cyan-100 transition-colors"
             >
               Accounts
