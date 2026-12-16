@@ -21,15 +21,18 @@ public class AuditLogService {
     }
 
     public void logAction(String userId, String campusId, String action, String entityName, String entityId, String ipAddress, String details) {
+        LocalDateTime now = LocalDateTime.now();
         AuditLog log = AuditLog.builder()
                 .userId(userId)
                 .campusId(campusId)
                 .action(action)
                 .entityName(entityName)
+                .entityType(entityName)
                 .entityId(entityId)
                 .ipAddress(ipAddress)
                 .details(details)
-                .timestamp(LocalDateTime.now())
+                .timestamp(now)
+                .createdAt(now)
                 .build();
         auditLogRepository.save(log);
     }

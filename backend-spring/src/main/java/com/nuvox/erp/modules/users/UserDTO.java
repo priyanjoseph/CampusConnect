@@ -23,6 +23,8 @@ public class UserDTO {
         private String phone;
         private String status;
         private String defaultCampusId;
+        private Boolean isActive;
+        private Boolean mustChangePassword;
         private List<String> roles;
         private List<String> permissions;
         private LocalDateTime lastLoginAt;

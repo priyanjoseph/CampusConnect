@@ -13,6 +13,7 @@ public interface StudentRepository extends JpaRepository<Student, String> {
     List<Student> findByCampusId(String campusId);
     Page<Student> findByCampusId(String campusId, Pageable pageable);
     List<Student> findBySectionId(String sectionId);
+    List<Student> findByEmailIgnoreCase(String email);
     Optional<Student> findByAdmissionNumber(String admissionNumber);
     long countByCampusId(String campusId);
 }

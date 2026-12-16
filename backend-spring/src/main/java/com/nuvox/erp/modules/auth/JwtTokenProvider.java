@@ -1,15 +1,15 @@
 package com.nuvox.erp.modules.auth;
 
 import io.jsonwebtoken.*;
-import io.jsonwebtoken.io.Decoders;
 import io.jsonwebtoken.security.Keys;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.SecretKey;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Date;
 import java.util.List;
-import java.util.Map;
 
 @Component
 public class JwtTokenProvider {
@@ -20,8 +20,18 @@ public class JwtTokenProvider {
     @Value("${jwt.expiration:86400000}")
     private long jwtExpirationInMs;
 
-    private SecretKey getSigningKey() {
-        byte[] keyBytes = Decoders.BASE64.decode(jwtSecret);
+    SecretKey getSigningKey() {
+        String rawSecret = jwtSecret == null ? "" : jwtSecret.trim();
+        if (rawSecret.isEmpty()) {
+            throw new IllegalStateException("JWT secret must be configured.");
+        }
+        byte[] keyBytes;
+        try {
+            byte[] decoded = Base64.getDecoder().decode(rawSecret);
+            keyBytes = decoded.length >= 32 ? decoded : rawSecret.getBytes(StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException ex) {
+            keyBytes = rawSecret.getBytes(StandardCharsets.UTF_8);
+        }
         return Keys.hmacShaKeyFor(keyBytes);
     }
 
@@ -41,6 +51,34 @@ public class JwtTokenProvider {
                 .compact();
     }
 
+    public Claims parseClaims(String token) {
+        try {
+            return Jwts.parser()
+                    .verifyWith(getSigningKey())
+                    .build()
+                    .parseSignedClaims(token)
+                    .getPayload();
+        } catch (JwtException | IllegalArgumentException ex) {
+            return null;
+        }
+    }
+
+    public Claims parseAccessTokenClaims(String token) {
+        Claims claims = parseClaims(token);
+        if (claims == null) {
+            return null;
+        }
+        Object tokenType = claims.get("type");
+        if (tokenType != null && "refresh".equalsIgnoreCase(tokenType.toString().trim())) {
+            return null;
+        }
+        String subject = claims.getSubject();
+        if (subject == null || subject.trim().isEmpty()) {
+            return null;
+        }
+        return claims;
+    }
+
     public String getUserIdFromToken(String token) {
         Claims claims = Jwts.parser()
                 .verifyWith(getSigningKey())
@@ -51,12 +89,11 @@ public class JwtTokenProvider {
     }
 
     public boolean validateToken(String authToken) {
-        try {
-            Jwts.parser().verifyWith(getSigningKey()).build().parseSignedClaims(authToken);
-            return true;
-        } catch (JwtException | IllegalArgumentException ex) {
-            return false;
-        }
+        return parseClaims(authToken) != null;
+    }
+
+    public boolean validateAccessToken(String authToken) {
+        return parseAccessTokenClaims(authToken) != null;
     }
 }
 

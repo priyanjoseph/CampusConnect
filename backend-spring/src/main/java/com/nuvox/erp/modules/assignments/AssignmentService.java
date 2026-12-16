@@ -43,16 +43,25 @@ public class AssignmentService {
 
     @Transactional
     public AssignmentSubmission submitAssignment(String assignmentId, AssignmentDTO.SubmitHomeworkRequest req) {
+        return submitAssignment(assignmentId, req.getStudentId(), req);
+    }
+
+    @Transactional
+    public AssignmentSubmission submitAssignment(String assignmentId, String studentId, AssignmentDTO.SubmitHomeworkRequest req) {
+        if (studentId == null || studentId.isBlank()) {
+            throw new IllegalArgumentException("Student ID is required");
+        }
+
         Assignment asgn = assignmentRepository.findById(assignmentId)
                 .orElseThrow(() -> new IllegalArgumentException("Assignment not found with id: " + assignmentId));
 
         boolean isLate = LocalDateTime.now().isAfter(asgn.getDueDate());
 
-        AssignmentSubmission sub = submissionRepository.findByAssignmentIdAndStudentId(assignmentId, req.getStudentId())
+        AssignmentSubmission sub = submissionRepository.findByAssignmentIdAndStudentId(assignmentId, studentId)
                 .orElseGet(() -> AssignmentSubmission.builder()
                         .id(UUID.randomUUID().toString())
                         .assignmentId(assignmentId)
-                        .studentId(req.getStudentId())
+                        .studentId(studentId)
                         .build());
 
         sub.setSubmissionDate(LocalDateTime.now());

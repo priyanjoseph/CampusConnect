@@ -35,7 +35,6 @@ public class AssignmentDTO {
     @NoArgsConstructor
     @AllArgsConstructor
     public static class SubmitHomeworkRequest {
-        @NotBlank(message = "Student ID is required")
         private String studentId;
         private String submissionText;
         private String fileAttachmentUrl;

@@ -73,6 +73,8 @@ public class UserService {
                 .phone(user.getPhone())
                 .status(user.getStatus())
                 .defaultCampusId(user.getDefaultCampusId())
+                .isActive(user.getIsActive())
+                .mustChangePassword(user.getMustChangePassword())
                 .roles(roles)
                 .permissions(permissions)
                 .lastLoginAt(user.getLastLoginAt())

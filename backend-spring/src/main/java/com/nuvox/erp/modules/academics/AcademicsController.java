@@ -7,6 +7,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -20,6 +21,7 @@ public class AcademicsController {
     private final AcademicsService academicsService;
 
     @GetMapping("/years")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'TEACHER', 'STUDENT')")
     @Operation(summary = "List academic years for campus")
     public ResponseEntity<ApiResponse<List<AcademicYear>>> getYears(
             @RequestHeader(value = "X-Campus-Id", defaultValue = "camp-downtown") String campusId) {
@@ -27,6 +29,7 @@ public class AcademicsController {
     }
 
     @PostMapping("/years")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN')")
     @Operation(summary = "Create an academic year")
     public ResponseEntity<ApiResponse<AcademicYear>> createYear(
             @RequestHeader(value = "X-Campus-Id", defaultValue = "camp-downtown") String campusId,
@@ -36,6 +39,7 @@ public class AcademicsController {
     }
 
     @GetMapping("/classes")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'TEACHER', 'STUDENT')")
     @Operation(summary = "List classes with embedded sections")
     public ResponseEntity<ApiResponse<List<AcademicsDTO.ClassResponse>>> getClasses(
             @RequestHeader(value = "X-Campus-Id", defaultValue = "camp-downtown") String campusId) {
@@ -43,6 +47,7 @@ public class AcademicsController {
     }
 
     @PostMapping("/classes")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN')")
     @Operation(summary = "Create a class and auto-generate sections")
     public ResponseEntity<ApiResponse<SchoolClass>> createClass(
             @RequestHeader(value = "X-Campus-Id", defaultValue = "camp-downtown") String campusId,
@@ -52,6 +57,7 @@ public class AcademicsController {
     }
 
     @GetMapping("/subjects")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'TEACHER', 'STUDENT')")
     @Operation(summary = "List academic subjects")
     public ResponseEntity<ApiResponse<List<AcademicSubject>>> getSubjects(
             @RequestHeader(value = "X-Campus-Id", defaultValue = "camp-downtown") String campusId) {
@@ -59,6 +65,7 @@ public class AcademicsController {
     }
 
     @PostMapping("/subjects")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN')")
     @Operation(summary = "Define an academic subject")
     public ResponseEntity<ApiResponse<AcademicSubject>> createSubject(
             @RequestHeader(value = "X-Campus-Id", defaultValue = "camp-downtown") String campusId,
@@ -68,6 +75,7 @@ public class AcademicsController {
     }
 
     @PostMapping("/allocations")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN')")
     @Operation(summary = "Allocate subject and section to a teacher")
     public ResponseEntity<ApiResponse<SubjectAllocation>> allocateSubject(
             @Valid @RequestBody AcademicsDTO.AllocationRequest req) {
@@ -76,6 +84,7 @@ public class AcademicsController {
     }
 
     @GetMapping("/teacher-allocations/{teacherUserId}")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'TEACHER')")
     @Operation(summary = "Get subjects and classes allocated to a specific teacher")
     public ResponseEntity<ApiResponse<List<SubjectAllocation>>> getTeacherAllocations(
             @PathVariable String teacherUserId) {

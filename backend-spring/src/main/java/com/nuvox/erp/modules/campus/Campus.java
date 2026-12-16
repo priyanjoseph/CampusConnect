@@ -39,7 +39,7 @@ public class Campus {
     @Column(name = "postal_code", length = 20)
     private String postalCode;
 
-    @Column(columnDefinition = "TEXT", nullable = false)
+    @Column(length = 255, nullable = false)
     private String address;
 
     @Column(length = 30, nullable = false)

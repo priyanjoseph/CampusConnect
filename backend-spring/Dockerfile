@@ -13,5 +13,5 @@ COPY --from=build ${DEPENDENCY}/*.jar app.jar
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 USER appuser
 ENV SPRING_PROFILES_ACTIVE=prod
-ENTRYPOINT ["java","-XX:+UseZGC","-jar","/app.jar"]
+ENTRYPOINT ["java", "-XX:+UseG1GC", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75.0", "-Duser.timezone=UTC", "-jar", "/app.jar"]
 

@@ -46,7 +46,7 @@ public class ApprovalService {
                 .currentStage(1)
                 .totalStages(totalStages)
                 .status("PENDING")
-                .approverRole(request.getApproverRole() != null ? request.getApproverRole() : "PRINCIPAL")
+                .approverRole(request.getApproverRole() != null ? request.getApproverRole() : "SCHOOL_ADMIN")
                 .comments(request.getComments())
                 .build();
 

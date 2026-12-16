@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.security.SecureRandom;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
@@ -18,6 +19,11 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class StaffService {
 
+    private static final String TEMP_PASSWORD_CHARSET =
+            "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*_-";
+    private static final int TEMP_PASSWORD_LENGTH = 24;
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
     private final StaffMemberRepository staffRepository;
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
@@ -26,14 +32,17 @@ public class StaffService {
     public StaffDTO.Response createStaffMember(String campusId, StaffDTO.CreateRequest req) {
         // Check or create user
         User user = userRepository.findByEmail(req.getEmail()).orElseGet(() -> {
+            String temporaryPassword = generateTemporaryPassword();
             User newUser = User.builder()
                     .id(UUID.randomUUID().toString())
                     .organizationId("org-nuvox-corp")
                     .email(req.getEmail())
                     .fullName(req.getFullName())
                     .phone(req.getPhone())
-                    .passwordHash(passwordEncoder.encode("Staff123!"))
+                    .passwordHash(passwordEncoder.encode(temporaryPassword))
                     .defaultCampusId(campusId)
+                    .isActive(true)
+                    .mustChangePassword(true)
                     .status("ACTIVE")
                     .build();
             return userRepository.save(newUser);
@@ -104,6 +113,15 @@ public class StaffService {
                 .basicSalary(sm.getBasicSalary())
                 .status(sm.getStatus())
                 .build();
+    }
+
+    private String generateTemporaryPassword() {
+        StringBuilder password = new StringBuilder(TEMP_PASSWORD_LENGTH);
+        for (int i = 0; i < TEMP_PASSWORD_LENGTH; i++) {
+            int idx = SECURE_RANDOM.nextInt(TEMP_PASSWORD_CHARSET.length());
+            password.append(TEMP_PASSWORD_CHARSET.charAt(idx));
+        }
+        return password.toString();
     }
 }
 

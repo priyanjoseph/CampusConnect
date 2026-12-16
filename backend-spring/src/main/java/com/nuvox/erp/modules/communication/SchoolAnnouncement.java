@@ -20,7 +20,7 @@ public class SchoolAnnouncement {
     @GeneratedValue(strategy = GenerationType.UUID)
     private String id;
 
-    @Column(name = "campus_id", nullable = false)
+    @Column(name = "campus_id", length = 36, nullable = false)
     private String campusId;
 
     @Column(name = "title", nullable = false)

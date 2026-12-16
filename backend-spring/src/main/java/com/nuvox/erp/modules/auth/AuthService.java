@@ -28,6 +28,14 @@ public class AuthService {
             throw new IllegalArgumentException("Invalid email or password");
         }
 
+        if (!Boolean.TRUE.equals(user.getIsActive()) || !"ACTIVE".equalsIgnoreCase(user.getStatus())) {
+            throw new IllegalArgumentException("User account is inactive or disabled");
+        }
+
+        if (RoleConstants.extractActiveRoles(user).isEmpty()) {
+            throw new IllegalArgumentException("User role is decommissioned or not authorized to log in");
+        }
+
         user.setLastLoginAt(LocalDateTime.now());
         userRepository.save(user);
 

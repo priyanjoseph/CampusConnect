@@ -7,6 +7,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -20,18 +21,21 @@ public class CampusController {
     private final CampusService campusService;
 
     @GetMapping
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN')")
     @Operation(summary = "List all campuses in organization")
     public ResponseEntity<ApiResponse<List<CampusDTO.Response>>> listCampuses() {
         return ResponseEntity.ok(ApiResponse.success(campusService.getAllCampuses()));
     }
 
     @GetMapping("/{id}")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN')")
     @Operation(summary = "Get campus details by ID")
     public ResponseEntity<ApiResponse<CampusDTO.Response>> getCampus(@PathVariable String id) {
         return ResponseEntity.ok(ApiResponse.success(campusService.getCampusById(id)));
     }
 
     @PostMapping
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
     @Operation(summary = "Create a new campus branch")
     public ResponseEntity<ApiResponse<CampusDTO.Response>> createCampus(
             @RequestHeader(value = "X-Organization-Id", defaultValue = "org-nuvox-corp") String orgId,

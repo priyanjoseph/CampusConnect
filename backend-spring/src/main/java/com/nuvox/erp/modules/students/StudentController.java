@@ -7,6 +7,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -18,8 +19,10 @@ import java.util.List;
 public class StudentController {
 
     private final StudentService studentService;
+    private final StudentOwnershipService studentOwnershipService;
 
     @GetMapping
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'TEACHER')")
     @Operation(summary = "List all students in active campus")
     public ResponseEntity<ApiResponse<List<StudentDTO.Student360Response>>> listStudents(
             @RequestHeader(value = "X-Campus-Id", defaultValue = "camp-downtown") String campusId) {
@@ -27,12 +30,16 @@ public class StudentController {
     }
 
     @GetMapping("/{id}")
-    @Operation(summary = "Get 360° student profile with academics, attendance and fee summary")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'TEACHER', 'STUDENT')")
+    @Operation(summary = "Get 360° student profile (staff or verified student owner)")
     public ResponseEntity<ApiResponse<StudentDTO.Student360Response>> getStudentProfile(@PathVariable String id) {
-        return ResponseEntity.ok(ApiResponse.success(studentService.getStudent360(id)));
+        String effectiveStudentId = studentOwnershipService.resolveAuthorizedStudentId(
+                id, StudentOwnershipService.ACADEMIC_STAFF_ROLES);
+        return ResponseEntity.ok(ApiResponse.success(studentService.getStudent360(effectiveStudentId)));
     }
 
     @PostMapping
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN')")
     @Operation(summary = "Register student and link guardian parent")
     public ResponseEntity<ApiResponse<Student>> registerStudent(
             @RequestHeader(value = "X-Campus-Id", defaultValue = "camp-downtown") String campusId,
@@ -42,6 +49,7 @@ public class StudentController {
     }
 
     @GetMapping("/parent/{parentUserId}")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN')")
     @Operation(summary = "Get all children linked to parent for Embedded Child Learning View")
     public ResponseEntity<ApiResponse<List<StudentDTO.Student360Response>>> getChildrenForParent(
             @PathVariable String parentUserId) {

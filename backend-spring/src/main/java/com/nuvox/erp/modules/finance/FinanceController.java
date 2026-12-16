@@ -1,12 +1,14 @@
 package com.nuvox.erp.modules.finance;
 
 import com.nuvox.erp.common.ApiResponse;
+import com.nuvox.erp.modules.students.StudentOwnershipService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -14,10 +16,12 @@ import java.util.List;
 @RestController
 @RequestMapping("/finance")
 @RequiredArgsConstructor
+@PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'ACCOUNTANT')")
 @Tag(name = "Finance & Fees", description = "Tuition structures, invoicing, online payments, receipts & reconciliation")
 public class FinanceController {
 
     private final FinanceService financeService;
+    private final StudentOwnershipService studentOwnershipService;
 
     @GetMapping("/structures")
     @Operation(summary = "List fee structures for campus")
@@ -43,9 +47,12 @@ public class FinanceController {
     }
 
     @GetMapping("/students/{studentId}/invoices")
-    @Operation(summary = "Get all invoices for a student")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'ACCOUNTANT', 'STUDENT')")
+    @Operation(summary = "Get all invoices for a student (finance/admin staff or verified student owner)")
     public ResponseEntity<ApiResponse<List<Invoice>>> getStudentInvoices(@PathVariable String studentId) {
-        return ResponseEntity.ok(ApiResponse.success(financeService.getStudentInvoices(studentId)));
+        String effectiveStudentId = studentOwnershipService.resolveAuthorizedStudentId(
+                studentId, StudentOwnershipService.FINANCE_STAFF_ROLES);
+        return ResponseEntity.ok(ApiResponse.success(financeService.getStudentInvoices(effectiveStudentId)));
     }
 
     @PostMapping("/payments")
@@ -65,9 +72,12 @@ public class FinanceController {
     }
 
     @GetMapping("/students/{studentId}/payments")
-    @Operation(summary = "Get payment history and receipts for a student")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'ACCOUNTANT', 'STUDENT')")
+    @Operation(summary = "Get payment history and receipts for a student (finance/admin staff or verified student owner)")
     public ResponseEntity<ApiResponse<List<Payment>>> getStudentPayments(@PathVariable String studentId) {
-        return ResponseEntity.ok(ApiResponse.success(financeService.getStudentPayments(studentId)));
+        String effectiveStudentId = studentOwnershipService.resolveAuthorizedStudentId(
+                studentId, StudentOwnershipService.FINANCE_STAFF_ROLES);
+        return ResponseEntity.ok(ApiResponse.success(financeService.getStudentPayments(effectiveStudentId)));
     }
 }
 

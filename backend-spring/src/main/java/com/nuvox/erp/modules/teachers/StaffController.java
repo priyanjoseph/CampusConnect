@@ -7,6 +7,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -20,6 +21,7 @@ public class StaffController {
     private final StaffService staffService;
 
     @GetMapping
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'ACCOUNTANT')")
     @Operation(summary = "List all staff members in campus")
     public ResponseEntity<ApiResponse<List<StaffDTO.Response>>> listStaff(
             @RequestHeader(value = "X-Campus-Id", defaultValue = "camp-downtown") String campusId) {
@@ -27,12 +29,14 @@ public class StaffController {
     }
 
     @GetMapping("/{id}")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'ACCOUNTANT')")
     @Operation(summary = "Get staff profile by ID")
     public ResponseEntity<ApiResponse<StaffDTO.Response>> getStaff(@PathVariable String id) {
         return ResponseEntity.ok(ApiResponse.success(staffService.getStaffById(id)));
     }
 
     @PostMapping
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN')")
     @Operation(summary = "Onboard a new faculty or administrative employee")
     public ResponseEntity<ApiResponse<StaffDTO.Response>> createStaff(
             @RequestHeader(value = "X-Campus-Id", defaultValue = "camp-downtown") String campusId,

@@ -99,5 +99,104 @@ class AuthServiceTest {
         assertThrows(IllegalArgumentException.class, () -> authService.login(req));
         verify(userRepository, never()).save(sampleUser);
     }
+
+    @Test
+    void testLoginRejectsInactiveFlagAccount() {
+        sampleUser.setIsActive(false);
+        AuthDTO.LoginRequest req = AuthDTO.LoginRequest.builder()
+                .email("superadmin@nuvox.edu")
+                .password("Admin123!")
+                .build();
+
+        when(userRepository.findByEmail("superadmin@nuvox.edu")).thenReturn(Optional.of(sampleUser));
+        when(passwordEncoder.matches("Admin123!", "hashed-password-123")).thenReturn(true);
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> authService.login(req));
+        assertTrue(ex.getMessage().toLowerCase().contains("inactive"));
+        verify(userRepository, never()).save(sampleUser);
+        verify(jwtTokenProvider, never()).generateToken(anyString(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void testLoginRejectsNonActiveStatusAccount() {
+        sampleUser.setStatus("SUSPENDED");
+        AuthDTO.LoginRequest req = AuthDTO.LoginRequest.builder()
+                .email("superadmin@nuvox.edu")
+                .password("Admin123!")
+                .build();
+
+        when(userRepository.findByEmail("superadmin@nuvox.edu")).thenReturn(Optional.of(sampleUser));
+        when(passwordEncoder.matches("Admin123!", "hashed-password-123")).thenReturn(true);
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> authService.login(req));
+        assertTrue(ex.getMessage().toLowerCase().contains("inactive"));
+        verify(userRepository, never()).save(sampleUser);
+        verify(jwtTokenProvider, never()).generateToken(anyString(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void testLoginRejectsDecommissionedRoles() {
+        for (String decommissionedRole : List.of("PRINCIPAL", "HR", "PARENT")) {
+            Role role = Role.builder().id("r-" + decommissionedRole).name(decommissionedRole).displayName(decommissionedRole).build();
+            User decommissionedUser = User.builder()
+                    .id("usr-" + decommissionedRole.toLowerCase())
+                    .organizationId("org-nuvox-corp")
+                    .email(decommissionedRole.toLowerCase() + "@nuvox.edu")
+                    .passwordHash("hashed-password-123")
+                    .fullName(decommissionedRole + " User")
+                    .roles(Set.of(role))
+                    .build();
+
+            AuthDTO.LoginRequest req = AuthDTO.LoginRequest.builder()
+                    .email(decommissionedUser.getEmail())
+                    .password("Admin123!")
+                    .build();
+
+            when(userRepository.findByEmail(decommissionedUser.getEmail())).thenReturn(Optional.of(decommissionedUser));
+            when(passwordEncoder.matches("Admin123!", "hashed-password-123")).thenReturn(true);
+
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> authService.login(req));
+            assertTrue(ex.getMessage().toLowerCase().contains("decommissioned"));
+            verify(userRepository, never()).save(decommissionedUser);
+        }
+        verify(jwtTokenProvider, never()).generateToken(anyString(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void testLoginAllowsAllSixActiveRoles() {
+        for (String activeRole : List.of("SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT", "ACCOUNTANT")) {
+            Role role = Role.builder().id("r-" + activeRole).name(activeRole).displayName(activeRole).build();
+            User activeUser = User.builder()
+                    .id("usr-" + activeRole.toLowerCase())
+                    .organizationId("org-nuvox-corp")
+                    .email(activeRole.toLowerCase() + "@nuvox.edu")
+                    .passwordHash("hashed-password-123")
+                    .fullName(activeRole + " User")
+                    .roles(Set.of(role))
+                    .build();
+
+            AuthDTO.LoginRequest req = AuthDTO.LoginRequest.builder()
+                    .email(activeUser.getEmail())
+                    .password("Admin123!")
+                    .build();
+
+            when(userRepository.findByEmail(activeUser.getEmail())).thenReturn(Optional.of(activeUser));
+            when(passwordEncoder.matches("Admin123!", "hashed-password-123")).thenReturn(true);
+            when(userService.mapToResponse(activeUser)).thenReturn(
+                    UserDTO.Response.builder()
+                            .id(activeUser.getId())
+                            .email(activeUser.getEmail())
+                            .fullName(activeUser.getFullName())
+                            .roles(List.of(activeRole))
+                            .build()
+            );
+            when(jwtTokenProvider.generateToken(eq(activeUser.getId()), eq(activeUser.getEmail()), any(), any(), any()))
+                    .thenReturn("jwt-" + activeRole);
+
+            AuthDTO.TokenResponse resp = authService.login(req);
+            assertEquals("jwt-" + activeRole, resp.getAccessToken());
+            verify(userRepository, times(1)).save(activeUser);
+        }
+    }
 }
 
