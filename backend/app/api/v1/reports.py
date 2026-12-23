@@ -293,8 +293,18 @@ def export_report_csv(
 ):
     """Export tabular dataset as downloadable RFC-4180 CSV document."""
     user_roles = get_user_roles(current_user)
-    if report_type == "financial" and not any(r in ["SUPER_ADMIN", "ACCOUNTANT", "SCHOOL_ADMIN", "ADMIN"] for r in user_roles):
-        raise HTTPException(status_code=403, detail="Unauthorized access to financial reports export.")
+    export_role_matrix = {
+        "financial": ["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT"],
+        "hr": ["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT"],
+        "teachers": ["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT"],
+        "admissions": ["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"],
+        "academic": ["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"],
+        "attendance": ["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"],
+        "students": ["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"],
+    }
+    allowed_export_roles = export_role_matrix.get(report_type, ["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])
+    if not any(r in allowed_export_roles for r in user_roles):
+        raise HTTPException(status_code=403, detail=f"Unauthorized access to {report_type} reports export.")
 
     target_campus = get_target_campus(current_user, campus_id)
 

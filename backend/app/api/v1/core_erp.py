@@ -2,12 +2,12 @@ import uuid
 from typing import List, Optional
 from datetime import date, datetime, time
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Header
-from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel, EmailStr
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
-from backend.app.core.security import get_password_hash, decode_token
+from backend.app.core.security import get_password_hash
 from backend.app.core.rbac import get_current_user, require_roles, resolve_campus_context, get_user_roles
 from backend.app.models.user import User, Role, UserRole, UserCampus
 from backend.app.models.organization import Campus, Organization
@@ -28,23 +28,6 @@ from backend.app.models.erp import (
     TimetableSlot as TimetableSlotModel,
     Examination as ExaminationModel
 )
-
-oauth2_scheme_opt = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
-
-def get_current_user_optional(
-    token: Optional[str] = Depends(oauth2_scheme_opt),
-    db: Session = Depends(get_db)
-) -> Optional[User]:
-    if not token:
-        return None
-    try:
-        payload = decode_token(token)
-        if not payload or not payload.get("sub"):
-            return None
-        user_id = payload.get("sub")
-        return db.query(User).filter(User.id == user_id, User.is_active == True).first()
-    except Exception:
-        return None
 
 router = APIRouter(prefix="/core", tags=["Phase 2 Core ERP Operations"])
 
@@ -466,29 +449,129 @@ DOCUMENTS = [
     }
 ]
 
-def resolve_student_for_user(user: Optional[User]) -> dict:
-    if not user:
-        return STUDENTS[0] if STUDENTS else {}
-    for s in STUDENTS:
-        if s.get("id") == user.id or s.get("user_id") == user.id or s.get("email") == user.email:
+def resolve_student_for_user(user: Optional[User], db: Optional[Session] = None) -> dict:
+    if not user or not user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Student ownership could not be verified."
+        )
+
+    # 1. Check real StudentModel rows in database first
+    if db is not None:
+        try:
+            db_exact = db.query(StudentModel).filter(StudentModel.id == user.id).first()
+            if db_exact:
+                return {
+                    "id": db_exact.id,
+                    "campus_id": db_exact.campus_id,
+                    "admission_number": db_exact.admission_number,
+                    "first_name": db_exact.first_name,
+                    "last_name": db_exact.last_name,
+                    "full_name": f"{db_exact.first_name} {db_exact.last_name}".strip(),
+                    "email": db_exact.email,
+                    "class_id": db_exact.class_id,
+                    "section_id": db_exact.section_id,
+                    "status": db_exact.status,
+                }
+        except Exception:
+            pass
+
+    real_students = [s for s in STUDENTS if not s.get("_synthesized")]
+
+    # 2. Exact ID / explicit user_id match in real student records
+    for s in real_students:
+        if s.get("id") == user.id or s.get("user_id") == user.id:
             return s
-    for s in STUDENTS:
-        if s.get("full_name") and s.get("full_name").strip().lower() == user.full_name.strip().lower():
-            return s
-    for s in STUDENTS:
-        if s.get("first_name", "").lower() in user.full_name.lower() and s.get("last_name", "").lower() in user.full_name.lower():
-            return s
-    return STUDENTS[0] if STUDENTS else {
-        "id": "stu-aryan-01",
-        "full_name": user.full_name,
-        "class_id": "class-gr10",
-        "class_name": "Grade 10",
-        "section_id": "sec-10a",
-        "section_name": "Section A",
-        "roll_number": "101",
-        "admission_number": "ADM-2026-0001",
-        "status": "ACTIVE"
-    }
+
+    # 3. Unique non-null, case-insensitive email match (verified in DB and student records)
+    raw_email = (user.email or "").strip()
+    if not raw_email:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Student ownership could not be verified."
+        )
+    norm_email = raw_email.lower()
+
+    if db is not None:
+        matching_users = db.query(User).filter(func.lower(User.email) == norm_email).all()
+        if len(matching_users) != 1 or matching_users[0].id != user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Student user identity is not uniquely verified."
+            )
+        try:
+            db_email_matches = db.query(StudentModel).filter(func.lower(StudentModel.email) == norm_email).all()
+            if len(db_email_matches) > 1:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Student ownership could not be uniquely verified."
+                )
+            if len(db_email_matches) == 1:
+                db_stu = db_email_matches[0]
+                return {
+                    "id": db_stu.id,
+                    "campus_id": db_stu.campus_id,
+                    "admission_number": db_stu.admission_number,
+                    "first_name": db_stu.first_name,
+                    "last_name": db_stu.last_name,
+                    "full_name": f"{db_stu.first_name} {db_stu.last_name}".strip(),
+                    "email": db_stu.email,
+                    "class_id": db_stu.class_id,
+                    "section_id": db_stu.section_id,
+                    "status": db_stu.status,
+                }
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+    seen_ids = set()
+    email_matches = []
+    for s in real_students:
+        sid = s.get("id")
+        if sid in seen_ids:
+            continue
+        seen_ids.add(sid)
+        s_email = (s.get("email") or "").strip().lower()
+        if s_email and s_email == norm_email:
+            email_matches.append(s)
+
+    if len(email_matches) != 1:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Student ownership could not be uniquely verified."
+        )
+
+    return email_matches[0]
+
+
+def _is_student_only_caller(current_user: User) -> bool:
+    roles = get_user_roles(current_user)
+    return "STUDENT" in roles and not any(
+        r in roles for r in ["TEACHER", "ADMIN", "SCHOOL_ADMIN", "SUPER_ADMIN", "ACCOUNTANT"]
+    )
+
+
+def _enforce_student_ownership(
+    requested_student_id: Optional[str],
+    current_user: User,
+    db: Session
+) -> dict:
+    owned_student = resolve_student_for_user(current_user, db)
+    if requested_student_id:
+        req_id = requested_student_id.strip()
+        allowed_identifiers = {
+            owned_student.get("id"),
+            owned_student.get("admission_number"),
+            owned_student.get("admissionNumber"),
+        }
+        allowed_identifiers.discard(None)
+        if req_id not in allowed_identifiers:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: You can only access your own student records."
+            )
+    return owned_student
 
 FEE_STRUCTURES = [
     {
@@ -628,9 +711,18 @@ class SubjectAllocationCreate(BaseModel):
     periods_per_week: Optional[int] = None
 
 @router.get("/academics/classes")
-def get_classes(db: Session = Depends(get_db)):
+def get_classes(
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
+    roles = get_user_roles(current_user)
+    is_super = "SUPER_ADMIN" in roles
     try:
-        db_classes = db.query(SchoolClassModel).order_by(SchoolClassModel.display_order.desc()).all()
+        q = db.query(SchoolClassModel)
+        if not is_super and campus_id:
+            q = q.filter(SchoolClassModel.campus_id == campus_id)
+        db_classes = q.order_by(SchoolClassModel.display_order.desc()).all()
         if db_classes:
             sections = db.query(ClassSectionModel).all()
             sec_by_class = {}
@@ -655,12 +747,14 @@ def get_classes(db: Session = Depends(get_db)):
             return {"success": True, "data": formatted}
     except Exception:
         pass
-    return {"success": True, "data": [format_class(c) for c in CLASSES]}
+    scoped_classes = CLASSES if is_super or not campus_id else [c for c in CLASSES if c.get("campus_id", "c-downtown-01") == campus_id]
+    return {"success": True, "data": [format_class(c) for c in scoped_classes]}
 
 @router.post("/academics/classes", status_code=status.HTTP_201_CREATED)
 def create_class(
     req: SchoolClassCreate,
     current_user: User = Depends(get_current_user),
+    resolved_campus_id: Optional[str] = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
     caller_roles = get_user_roles(current_user)
@@ -680,7 +774,7 @@ def create_class(
     
     grade_lvl = req.gradeLevel or req.grade_level or 10
     cid = f"class-gr{grade_lvl:02d}-{len(CLASSES)+1}"
-    campus_id = req.campusId or req.campus_id or "c-downtown-01"
+    campus_id = _resolve_requested_campus(req.campusId or req.campus_id, resolved_campus_id, current_user) or "c-downtown-01"
 
     # Persist to MySQL school_classes and class_sections
     try:
@@ -732,7 +826,11 @@ def create_class(
     return {"success": True, "data": format_class(new_cls), "message": f"Class '{clean_name}' created successfully"}
 
 @router.put("/academics/classes/{class_id}")
-def update_class(class_id: str, req: SchoolClassUpdate):
+def update_class(
+    class_id: str,
+    req: SchoolClassUpdate,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"]))
+):
     target = next((c for c in CLASSES if c["id"] == class_id), None)
     if not target:
         raise HTTPException(status_code=404, detail="Class not found")
@@ -753,7 +851,10 @@ def update_class(class_id: str, req: SchoolClassUpdate):
     return {"success": True, "data": format_class(target), "message": "Class updated successfully"}
 
 @router.get("/academics/sections")
-def get_sections(class_id: Optional[str] = None):
+def get_sections(
+    class_id: Optional[str] = None,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"]))
+):
     all_secs = []
     for c in CLASSES:
         if class_id and c["id"] != class_id:
@@ -763,7 +864,10 @@ def get_sections(class_id: Optional[str] = None):
     return {"success": True, "data": all_secs}
 
 @router.post("/academics/sections", status_code=status.HTTP_201_CREATED)
-def create_section(req: ClassSectionCreate):
+def create_section(
+    req: ClassSectionCreate,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"]))
+):
     cid = req.schoolClassId or req.class_id
     if not cid:
         raise HTTPException(status_code=400, detail="Target class_id is required")
@@ -798,7 +902,11 @@ def create_section(req: ClassSectionCreate):
     return {"success": True, "data": format_section(new_sec, target_class["id"]), "message": f"Section '{new_sec['name']}' created in {target_class['name']}"}
 
 @router.put("/academics/sections/{section_id}")
-def update_section(section_id: str, req: ClassSectionUpdate):
+def update_section(
+    section_id: str,
+    req: ClassSectionUpdate,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"]))
+):
     for c in CLASSES:
         for s in c.get("sections", []):
             if s["id"] == section_id:
@@ -819,9 +927,17 @@ def update_section(section_id: str, req: ClassSectionUpdate):
     raise HTTPException(status_code=404, detail="Section not found")
 
 @router.get("/academics/years")
-def get_academic_years(db: Session = Depends(get_db)):
+def get_academic_years(
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
+    is_super = "SUPER_ADMIN" in get_user_roles(current_user)
     try:
-        db_years = db.query(AcademicYearModel).all()
+        q = db.query(AcademicYearModel)
+        if not is_super and campus_id:
+            q = q.filter(AcademicYearModel.campus_id == campus_id)
+        db_years = q.all()
         if db_years:
             return {"success": True, "data": [
                 {
@@ -836,10 +952,17 @@ def get_academic_years(db: Session = Depends(get_db)):
             ]}
     except Exception:
         pass
-    return {"success": True, "data": ACADEMIC_YEARS}
+    scoped_years = ACADEMIC_YEARS if is_super or not campus_id else [y for y in ACADEMIC_YEARS if y.get("campus_id", "c-downtown-01") == campus_id]
+    return {"success": True, "data": scoped_years}
 
 @router.post("/academics/years", status_code=status.HTTP_201_CREATED)
-def create_academic_year(req: AcademicYearCreate, db: Session = Depends(get_db)):
+def create_academic_year(
+    req: AcademicYearCreate,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
+    target_campus = campus_id or current_user.default_campus_id or "c-downtown-01"
     clean_name = req.name.strip()
     if not clean_name:
         raise HTTPException(status_code=400, detail="Academic year name is required")
@@ -877,9 +1000,17 @@ def create_academic_year(req: AcademicYearCreate, db: Session = Depends(get_db))
     return {"success": True, "data": new_yr, "message": "Academic year created"}
 
 @router.get("/academics/subjects")
-def get_subjects(db: Session = Depends(get_db)):
+def get_subjects(
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
+    is_super = "SUPER_ADMIN" in get_user_roles(current_user)
     try:
-        db_subjs = db.query(AcademicSubjectModel).all()
+        q = db.query(AcademicSubjectModel)
+        if not is_super and campus_id:
+            q = q.filter(AcademicSubjectModel.campus_id == campus_id)
+        db_subjs = q.all()
         if db_subjs:
             return {"success": True, "data": [
                 {
@@ -894,10 +1025,17 @@ def get_subjects(db: Session = Depends(get_db)):
             ]}
     except Exception:
         pass
-    return {"success": True, "data": SUBJECTS}
+    scoped_subjs = SUBJECTS if is_super or not campus_id else [sb for sb in SUBJECTS if sb.get("campus_id", "c-downtown-01") == campus_id]
+    return {"success": True, "data": scoped_subjs}
 
 @router.post("/academics/subjects", status_code=status.HTTP_201_CREATED)
-def create_subject(req: AcademicSubjectCreate, db: Session = Depends(get_db)):
+def create_subject(
+    req: AcademicSubjectCreate,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
+    target_campus = campus_id or current_user.default_campus_id or "c-downtown-01"
     clean_name = req.name.strip()
     if not clean_name:
         raise HTTPException(status_code=400, detail="Subject name is required")
@@ -931,31 +1069,40 @@ def create_subject(req: AcademicSubjectCreate, db: Session = Depends(get_db)):
     return {"success": True, "data": new_sub, "message": "Subject created successfully"}
 
 @router.get("/academics/allocations")
-def get_subject_allocations():
+def get_subject_allocations(
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+):
+    is_super = "SUPER_ADMIN" in get_user_roles(current_user)
     formatted = []
     for a in SUBJECT_ALLOCATIONS:
-        # find section, subject, teacher names
         sec_name = a.get("section_name") or a.get("section_id")
         sub_name = a.get("subject_name") or a.get("subject_id")
         t_name = a.get("teacher_name") or a.get("teacher_user_id") or a.get("teacher_id")
-        
-        # look up real names if available
+        alloc_campus = a.get("campus_id") or a.get("campusId")
+
         for c in CLASSES:
             for s in c.get("sections", []):
                 if s["id"] == a.get("section_id"):
                     sec_name = f"{c['name']} - {s['name']}"
+                    alloc_campus = alloc_campus or c.get("campus_id") or c.get("campusId")
                     break
         for sub in SUBJECTS:
             if sub["id"] == a.get("subject_id"):
                 sub_name = sub["name"]
+                alloc_campus = alloc_campus or sub.get("campus_id") or sub.get("campusId")
                 break
         for st in STAFF_MEMBERS:
             if st["id"] == a.get("teacher_id") or st["user_id"] == a.get("teacher_user_id"):
                 t_name = st["full_name"]
                 break
-                
+
+        if not is_super and (not alloc_campus or alloc_campus != campus_id):
+            continue
+
         formatted.append({
             "id": a["id"],
+            "campus_id": alloc_campus,
             "sectionId": a.get("section_id"),
             "section_id": a.get("section_id"),
             "sectionName": sec_name,
@@ -971,14 +1118,20 @@ def get_subject_allocations():
     return {"success": True, "data": formatted}
 
 @router.post("/academics/allocations", status_code=status.HTTP_201_CREATED)
-def create_subject_allocation(req: SubjectAllocationCreate):
+def create_subject_allocation(
+    req: SubjectAllocationCreate,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+):
     sec_id = req.sectionId or req.section_id
     sub_id = req.subjectId or req.subject_id
     t_id = req.teacherId or req.teacher_id
     periods = req.periodsPerWeek or req.periods_per_week or 5
-    
+    assigned_campus = campus_id or current_user.default_campus_id
+
     new_alloc = {
         "id": f"sa-{len(SUBJECT_ALLOCATIONS)+1:02d}",
+        "campus_id": assigned_campus,
         "section_id": sec_id,
         "subject_id": sub_id,
         "teacher_id": t_id,
@@ -1154,11 +1307,57 @@ def format_enquiry(e: dict) -> dict:
         "createdAt": e.get("createdAt") or e.get("created_at") or datetime.now().isoformat()
     }
 
-def check_campus_access(record_campus_id: str, campus_id: Optional[str], current_user: User):
+def _get_authorized_campus_ids(current_user: User) -> set[str]:
+    ids = {uc.campus_id for uc in (current_user.campuses or []) if uc.campus_id}
+    if current_user.default_campus_id:
+        ids.add(current_user.default_campus_id)
+    return ids
+
+
+def _resolve_requested_campus(
+    requested_campus_id: Optional[str],
+    resolved_campus_id: Optional[str],
+    current_user: User,
+) -> Optional[str]:
+    roles = get_user_roles(current_user)
+    if "SUPER_ADMIN" in roles:
+        if requested_campus_id in ("ALL", "", None):
+            return None if requested_campus_id == "ALL" else resolved_campus_id
+        return requested_campus_id.strip() if isinstance(requested_campus_id, str) else requested_campus_id
+
+    if requested_campus_id:
+        req_cid = requested_campus_id.strip()
+        if req_cid and req_cid not in _get_authorized_campus_ids(current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied: User is not affiliated with campus {req_cid}",
+            )
+        return req_cid
+    return resolved_campus_id
+
+
+def _get_student_campus_id(student_id: Optional[str], db: Session) -> Optional[str]:
+    if not student_id:
+        return None
+    try:
+        db_stu = db.query(StudentModel).filter(
+            (StudentModel.id == student_id) | (StudentModel.admission_number == student_id)
+        ).first()
+        if db_stu:
+            return db_stu.campus_id
+    except Exception:
+        pass
+    for s in get_all_merged_students(db):
+        if s.get("id") == student_id or s.get("admission_number") == student_id or s.get("admissionNumber") == student_id:
+            return s.get("campus_id") or s.get("campusId")
+    return None
+
+
+def check_campus_access(record_campus_id: Optional[str], campus_id: Optional[str], current_user: User):
     roles = get_user_roles(current_user)
     if "SUPER_ADMIN" in roles:
         return
-    if campus_id and record_campus_id != campus_id:
+    if record_campus_id and campus_id and record_campus_id != campus_id:
         raise HTTPException(status_code=403, detail="Access denied: Record belongs to another school campus.")
 
 
@@ -1178,10 +1377,9 @@ def get_enquiries(
 @router.post("/admissions/enquiries", status_code=status.HTTP_201_CREATED)
 def post_enquiry(
     req: EnquiryCreate,
-    current_user: Optional[User] = Depends(get_current_user_optional),
     x_campus_id: Optional[str] = Header(None, alias="X-Campus-Id")
 ):
-    assigned_campus = req.campusId or req.campus_id or x_campus_id or (current_user.default_campus_id if current_user else "c-downtown-01")
+    assigned_campus = req.campusId or req.campus_id or x_campus_id or "c-downtown-01"
     new_id = f"enq-{len(ENQUIRIES) + 1:02d}"
     candidate = req.studentName or req.candidate_name or "Applicant"
     parent = req.parentName or req.parent_name or ""
@@ -1447,6 +1645,7 @@ def get_all_merged_students(db: Session) -> List[dict]:
                 "rank": idx + 1,
                 "fee_status": "PAID",
                 "fee_balance": 0.0,
+                "_synthesized": True,
             }
             STUDENTS.append(rec)
             merged.append(rec)
@@ -1462,7 +1661,7 @@ def get_all_merged_students(db: Session) -> List[dict]:
 def get_students(
     section_id: Optional[str] = None,
     q: Optional[str] = None,
-    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "ACCOUNTANT"])),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"])),
     campus_id: str = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
@@ -1493,7 +1692,7 @@ def get_students(
 @router.post("/students", status_code=status.HTTP_201_CREATED)
 def create_student(
     req: StudentCreate,
-    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"])),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
     campus_id: str = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
@@ -1575,6 +1774,9 @@ def get_student_detail(
     campus_id: str = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
+    if _is_student_only_caller(current_user):
+        owned = _enforce_student_ownership(student_id, current_user, db)
+        return {"success": True, "data": format_student(owned)}
     all_students = get_all_merged_students(db)
     for s in all_students:
         if s["id"] == student_id or s.get("admission_number") == student_id or s.get("admissionNumber") == student_id:
@@ -1623,17 +1825,20 @@ def update_student_detail(
 @router.get("/students/{student_id}/360")
 def get_student_360(
     student_id: str,
-    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"])),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
     campus_id: str = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
-    all_students = get_all_merged_students(db)
     target = None
-    for s in all_students:
-        if s["id"] == student_id or s.get("admission_number") == student_id or s.get("admissionNumber") == student_id:
-            check_campus_access(s.get("campus_id", "c-downtown-01"), campus_id, current_user)
-            target = s
-            break
+    if _is_student_only_caller(current_user):
+        target = _enforce_student_ownership(student_id, current_user, db)
+    else:
+        all_students = get_all_merged_students(db)
+        for s in all_students:
+            if s["id"] == student_id or s.get("admission_number") == student_id or s.get("admissionNumber") == student_id:
+                check_campus_access(s.get("campus_id", "c-downtown-01"), campus_id, current_user)
+                target = s
+                break
     if not target:
         raise HTTPException(status_code=404, detail="Student not found")
 
@@ -1688,7 +1893,18 @@ class StaffCreatePayload(BaseModel):
 def get_staff(
     campus_id: Optional[str] = None,
     q: Optional[str] = None,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT"])),
+    resolved_campus_id: Optional[str] = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
+):
+    target_campus = _resolve_requested_campus(campus_id, resolved_campus_id, current_user)
+    return _get_staff_data(campus_id=target_campus, q=q, db=db)
+
+
+def _get_staff_data(
+    campus_id: Optional[str] = None,
+    q: Optional[str] = None,
+    db: Session = None
 ):
     """Fetch all staff and teacher records backed by real database user accounts."""
     teacher_role = db.query(Role).filter(Role.name == "TEACHER").first()
@@ -1823,6 +2039,7 @@ def get_staff(
 def create_staff(
     payload: StaffCreatePayload,
     current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
+    resolved_campus_id: Optional[str] = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
     """Create a new staff member and persist a database user account with TEACHER role."""
@@ -1835,7 +2052,7 @@ def create_staff(
     first_name = payload.firstName or payload.first_name or ""
     last_name = payload.lastName or payload.last_name or ""
     full_name = payload.full_name or f"{first_name} {last_name}".strip() or "Teacher"
-    campus_id = payload.campusId or payload.campus_id or "c-downtown-01"
+    campus_id = _resolve_requested_campus(payload.campusId or payload.campus_id, resolved_campus_id, current_user) or "c-downtown-01"
 
     teacher_role = db.query(Role).filter(Role.name == "TEACHER").first()
     if not teacher_role:
@@ -2079,14 +2296,20 @@ class TimetablePublishReq(BaseModel):
     status: Optional[str] = "PUBLISHED"
 
 @router.get("/timetable")
-def get_timetable(section_id: Optional[str] = None):
+def get_timetable(
+    section_id: Optional[str] = None,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+):
+    is_super = "SUPER_ADMIN" in get_user_roles(current_user)
     if section_id:
         tt = next((t for t in TIMETABLES if t.get("section_id") == section_id or t.get("sectionId") == section_id), None)
         if not tt:
+            assigned_campus = campus_id or current_user.default_campus_id or "c-downtown-01"
             tt = {
                 "id": f"tt-{section_id}",
-                "campusId": "c-downtown-01",
-                "campus_id": "c-downtown-01",
+                "campusId": assigned_campus,
+                "campus_id": assigned_campus,
                 "sectionId": section_id,
                 "section_id": section_id,
                 "academicYearId": "ay-2026",
@@ -2096,18 +2319,28 @@ def get_timetable(section_id: Optional[str] = None):
                 "created_by_role": "SCHOOL_ADMIN"
             }
             TIMETABLES.append(tt)
+        else:
+            check_campus_access(tt.get("campus_id") or tt.get("campusId", "c-downtown-01"), campus_id, current_user)
         return {"success": True, "data": format_timetable(tt)}
-    
-    return {"success": True, "data": [format_timetable(t) for t in TIMETABLES]}
+
+    scoped_tt = TIMETABLES if is_super or not campus_id else [t for t in TIMETABLES if (t.get("campus_id") or t.get("campusId", "c-downtown-01")) == campus_id]
+    return {"success": True, "data": [format_timetable(t) for t in scoped_tt]}
 
 @router.post("/timetable/check-clash")
-def check_timetable_clash(slot: TimetableSlotCreate):
+def check_timetable_clash(
+    slot: TimetableSlotCreate,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+):
     slot_dict = slot.dict()
     clash_reason = check_slot_clashes(slot_dict)
     return {"clash": bool(clash_reason), "reason": clash_reason}
 
 @router.post("/timetable/slots", status_code=status.HTTP_201_CREATED)
-def create_timetable_slot(slot: TimetableSlotCreate):
+def create_timetable_slot(
+    slot: TimetableSlotCreate,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"]))
+):
     slot_dict = slot.dict()
     
     # Conflict detection
@@ -2172,7 +2405,10 @@ def create_timetable_slot(slot: TimetableSlotCreate):
     return {"success": True, "data": format_slot(new_slot), "message": "Slot scheduled successfully"}
 
 @router.delete("/timetable/slots/{slot_id}")
-def delete_timetable_slot(slot_id: str):
+def delete_timetable_slot(
+    slot_id: str,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"]))
+):
     target = next((s for s in TIMETABLE_SLOTS if s["id"] == slot_id), None)
     if not target:
         raise HTTPException(status_code=404, detail="Slot not found")
@@ -2180,7 +2416,10 @@ def delete_timetable_slot(slot_id: str):
     return {"success": True, "message": "Slot deleted successfully"}
 
 @router.post("/timetable/generate")
-def generate_timetable(req: TimetableGenerateReq):
+def generate_timetable(
+    req: TimetableGenerateReq,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"]))
+):
     sec_id = req.section_id
     tt = next((t for t in TIMETABLES if t.get("section_id") == sec_id or t.get("sectionId") == sec_id), None)
     if not tt:
@@ -2248,7 +2487,10 @@ def generate_timetable(req: TimetableGenerateReq):
     return {"success": True, "data": format_timetable(tt), "message": "Intelligent timetable generated with zero hard constraint violations!"}
 
 @router.post("/timetable/publish")
-def publish_timetable(req: TimetablePublishReq):
+def publish_timetable(
+    req: TimetablePublishReq,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"]))
+):
     tt = next((t for t in TIMETABLES if t.get("section_id") == req.section_id or t.get("sectionId") == req.section_id), None)
     if not tt:
         raise HTTPException(status_code=404, detail="Timetable not found for specified section")
@@ -2269,7 +2511,13 @@ class BulkAttendance(BaseModel):
     records: List[AttendanceItem]
 
 @router.get("/attendance/today")
-def get_attendance_today(section_id: str = "sec-10a", db: Session = Depends(get_db)):
+def get_attendance_today(
+    section_id: str = "sec-10a",
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
+    is_super = "SUPER_ADMIN" in get_user_roles(current_user)
     today_d = date.today()
     today_iso = today_d.isoformat()
     try:
@@ -2278,7 +2526,13 @@ def get_attendance_today(section_id: str = "sec-10a", db: Session = Depends(get_
             q = q.filter(AttendanceModel.section_id == section_id)
         db_att = q.all()
         if db_att:
-            stu_map = {s.id: f"{s.first_name} {s.last_name}" for s in db.query(StudentModel).all()}
+            stu_rows = db.query(StudentModel).all()
+            stu_map = {s.id: f"{s.first_name} {s.last_name}" for s in stu_rows}
+            stu_campus = {s.id: s.campus_id for s in stu_rows}
+            filtered_att = [
+                a for a in db_att
+                if is_super or (stu_campus.get(a.student_id) and stu_campus.get(a.student_id) == campus_id)
+            ]
             return {"success": True, "data": [
                 {
                     "id": a.id,
@@ -2288,16 +2542,32 @@ def get_attendance_today(section_id: str = "sec-10a", db: Session = Depends(get_
                     "date": a.attendance_date.isoformat(),
                     "status": a.status,
                     "remarks": a.remarks or ""
-                } for a in db_att
+                } for a in filtered_att
             ]}
     except Exception:
         pass
-    return {"success": True, "data": [a for a in ATTENDANCE_RECORDS if (not section_id or a.get("section_id") == section_id) and a.get("date") == today_iso]}
+    mem_records = [a for a in ATTENDANCE_RECORDS if (not section_id or a.get("section_id") == section_id) and a.get("date") == today_iso]
+    if not is_super:
+        mem_records = [
+            a for a in mem_records
+            if (_get_student_campus_id(a.get("student_id"), db) == campus_id)
+        ]
+    return {"success": True, "data": mem_records}
 
 @router.get("/attendance/students")
-def get_attendance_students(date: Optional[str] = None, section_id: Optional[str] = None, class_id: Optional[str] = None, db: Session = Depends(get_db)):
+def get_attendance_students(
+    date: Optional[str] = None,
+    section_id: Optional[str] = None,
+    class_id: Optional[str] = None,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
     all_students = get_all_merged_students(db)
-    scoped_students = all_students
+    is_super = "SUPER_ADMIN" in get_user_roles(current_user)
+    scoped_students = all_students if is_super or not campus_id else [
+        s for s in all_students if (s.get("campus_id") or s.get("campusId", "c-downtown-01")) == campus_id
+    ]
     if class_id:
         scoped_students = [s for s in scoped_students if s.get("class_id") == class_id]
     if section_id:
@@ -2328,7 +2598,14 @@ def get_attendance_students(date: Optional[str] = None, section_id: Optional[str
     return {"success": True, "data": results}
 
 @router.get("/attendance/records")
-def get_attendance_records(date: Optional[str] = None, section_id: Optional[str] = None, db: Session = Depends(get_db)):
+def get_attendance_records(
+    date: Optional[str] = None,
+    section_id: Optional[str] = None,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
+    is_super = "SUPER_ADMIN" in get_user_roles(current_user)
     try:
         q = db.query(AttendanceModel)
         if section_id:
@@ -2337,7 +2614,13 @@ def get_attendance_records(date: Optional[str] = None, section_id: Optional[str]
             q = q.filter(AttendanceModel.attendance_date == datetime.strptime(date[:10], "%Y-%m-%d").date())
         db_att = q.order_by(AttendanceModel.attendance_date.desc()).all()
         if db_att:
-            stu_map = {s.id: f"{s.first_name} {s.last_name}" for s in db.query(StudentModel).all()}
+            stu_rows = db.query(StudentModel).all()
+            stu_map = {s.id: f"{s.first_name} {s.last_name}" for s in stu_rows}
+            stu_campus = {s.id: s.campus_id for s in stu_rows}
+            filtered_att = [
+                a for a in db_att
+                if is_super or (stu_campus.get(a.student_id) and stu_campus.get(a.student_id) == campus_id)
+            ]
             return {"success": True, "data": [
                 {
                     "id": a.id,
@@ -2347,7 +2630,7 @@ def get_attendance_records(date: Optional[str] = None, section_id: Optional[str]
                     "date": a.attendance_date.isoformat(),
                     "status": a.status,
                     "remarks": a.remarks or ""
-                } for a in db_att
+                } for a in filtered_att
             ]}
     except Exception:
         pass
@@ -2356,12 +2639,15 @@ def get_attendance_records(date: Optional[str] = None, section_id: Optional[str]
         records = [a for a in records if a.get("section_id") == section_id]
     if date:
         records = [a for a in records if a.get("date") == date]
+    if not is_super:
+        records = [a for a in records if (_get_student_campus_id(a.get("student_id"), db) == campus_id)]
     return {"success": True, "data": records}
 
 @router.post("/attendance/bulk")
 def post_bulk_attendance(
     req: BulkAttendance, 
     current_user: User = Depends(get_current_user),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
     caller_roles = get_user_roles(current_user)
@@ -2370,6 +2656,9 @@ def post_bulk_attendance(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Forbidden: Only faculty teachers and school administrators are authorized to mark or submit attendance."
         )
+
+    for item in req.records:
+        check_campus_access(_get_student_campus_id(item.student_id, db), campus_id, current_user)
 
     att_date = req.date or datetime.now().strftime("%Y-%m-%d")
     parsed_date = datetime.strptime(att_date, "%Y-%m-%d").date() if isinstance(att_date, str) else att_date
@@ -2439,16 +2728,18 @@ def post_bulk_attendance(
 @router.get("/attendance/student-history")
 def get_student_attendance_history(
     student_id: Optional[str] = Query(None, alias="studentId"),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
 ):
-    target_student_id = student_id
-    if current_user:
-        roles = get_user_roles(current_user)
-        if "STUDENT" in roles and not any(r in roles for r in ["TEACHER", "ADMIN", "SCHOOL_ADMIN", "SUPER_ADMIN"]):
-            stu = resolve_student_for_user(current_user)
-            target_student_id = stu.get("id")
-    if not target_student_id:
-        target_student_id = "stu-aryan-01"
+    if _is_student_only_caller(current_user):
+        stu = _enforce_student_ownership(student_id, current_user, db)
+        target_student_id = stu.get("id")
+    else:
+        if not student_id:
+            raise HTTPException(status_code=400, detail="studentId is required.")
+        check_campus_access(_get_student_campus_id(student_id, db), campus_id, current_user)
+        target_student_id = student_id
 
     stu = next((s for s in STUDENTS if s["id"] == target_student_id), None)
     records = [a for a in ATTENDANCE_RECORDS if a.get("student_id") == target_student_id]
@@ -2477,8 +2768,19 @@ def get_student_attendance_history(
 
 # Student Performance Report Endpoint
 @router.get("/students/{student_id}/performance-report")
-def get_student_performance_report(student_id: str):
-    stu = next((s for s in STUDENTS if s["id"] == student_id), None)
+def get_student_performance_report(
+    student_id: str,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
+    if _is_student_only_caller(current_user):
+        stu = _enforce_student_ownership(student_id, current_user, db)
+        student_id = stu.get("id")
+    else:
+        stu = next((s for s in get_all_merged_students(db) if s["id"] == student_id), None)
+        if stu:
+            check_campus_access(stu.get("campus_id") or stu.get("campusId", "c-downtown-01"), campus_id, current_user)
     if not stu:
         raise HTTPException(status_code=404, detail=f"Student with ID '{student_id}' not found")
         
@@ -2597,7 +2899,8 @@ def format_assignment(a: dict) -> dict:
 @router.get("/assignments")
 def get_assignments(
     section_id: Optional[str] = Query(None, alias="sectionId"),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
     results = None
@@ -2647,14 +2950,15 @@ def get_assignments(
         if section_id:
             results = [a for a in results if a.get("section_id") == section_id]
 
-    if current_user:
-        roles = get_user_roles(current_user)
-        if "STUDENT" in roles and not any(r in roles for r in ["TEACHER", "ADMIN", "SCHOOL_ADMIN", "SUPER_ADMIN"]):
-            stu = resolve_student_for_user(current_user)
-            stu_sec = stu.get("section_id", "sec-10a")
-            # Students ONLY see published assignments for their section
-            results = [a for a in results if a.get("status", "PUBLISHED") == "PUBLISHED" and a.get("section_id") == stu_sec]
-            return {"success": True, "data": [format_assignment(a) for a in results]}
+    if _is_student_only_caller(current_user):
+        stu = resolve_student_for_user(current_user, db)
+        stu_sec = stu.get("section_id", "sec-10a")
+        # Students ONLY see published assignments for their section
+        results = [a for a in results if a.get("status", "PUBLISHED") == "PUBLISHED" and a.get("section_id") == stu_sec]
+        return {"success": True, "data": [format_assignment(a) for a in results]}
+
+    if "SUPER_ADMIN" not in get_user_roles(current_user) and campus_id:
+        results = [a for a in results if a.get("campus_id", "c-downtown-01") == campus_id]
 
     return {"success": True, "data": [format_assignment(a) for a in results]}
 
@@ -2680,6 +2984,7 @@ class AssignmentCreate(BaseModel):
 def post_assignment(
     req: AssignmentCreate, 
     current_user: User = Depends(get_current_user),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
     caller_roles = get_user_roles(current_user)
@@ -2852,6 +3157,7 @@ def get_all_submissions(
     assignment_id: Optional[str] = None,
     student_id: Optional[str] = None,
     status_filter: Optional[str] = Query(None, alias="status"),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"])),
     db: Session = Depends(get_db)
 ):
     try:
@@ -2880,7 +3186,11 @@ def get_all_submissions(
     return {"success": True, "data": results}
 
 @router.get("/assignments/{assignment_id}/submissions")
-def get_assignment_submissions(assignment_id: str, db: Session = Depends(get_db)):
+def get_assignment_submissions(
+    assignment_id: str,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"])),
+    db: Session = Depends(get_db)
+):
     try:
         rows = db.query(SubmissionModel).filter(SubmissionModel.assignment_id == assignment_id).all()
         if rows:
@@ -2894,7 +3204,11 @@ def get_assignment_submissions(assignment_id: str, db: Session = Depends(get_db)
     return {"success": True, "data": results}
 
 @router.get("/assignments/submissions/{submission_id}")
-def get_submission_detail(submission_id: str, db: Session = Depends(get_db)):
+def get_submission_detail(
+    submission_id: str,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"])),
+    db: Session = Depends(get_db)
+):
     try:
         row = db.query(SubmissionModel).filter(SubmissionModel.id == submission_id).first()
         if row:
@@ -2988,7 +3302,7 @@ def grade_submission(
 def submit_assignment(
     assignment_id: str,
     req: AssignmentSubmitRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "STUDENT"])),
     db: Session = Depends(get_db)
 ):
     caller_roles = get_user_roles(current_user)
@@ -3009,8 +3323,12 @@ def submit_assignment(
             detail="Cannot submit to an unpublished or draft assignment."
         )
 
-    stu = resolve_student_for_user(current_user)
-    student_id = req.student_id or stu.get("id", "stu-aryan-01")
+    if _is_student_only_caller(current_user):
+        stu = _enforce_student_ownership(req.student_id, current_user, db)
+        student_id = stu.get("id")
+    else:
+        stu = resolve_student_for_user(current_user, db) if not req.student_id else {"id": req.student_id}
+        student_id = req.student_id or stu.get("id")
 
     # Persist submission to MySQL
     sub_id = f"sub-{uuid.uuid4().hex[:8]}"
@@ -3097,22 +3415,32 @@ def submit_assignment(
 @router.get("/students/{student_id}/submissions")
 def get_student_submissions(
     student_id: str,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
 ):
-    caller_roles = get_user_roles(current_user)
-    if "STUDENT" in caller_roles and "SUPER_ADMIN" not in caller_roles and "TEACHER" not in caller_roles:
-        stu = resolve_student_for_user(current_user)
-        if current_user.id != student_id and current_user.email != student_id and stu.get("id") != student_id:
-            raise HTTPException(status_code=403, detail="Forbidden: You can only view your own assignment submissions.")
+    if _is_student_only_caller(current_user):
+        stu = _enforce_student_ownership(student_id, current_user, db)
+        student_id = stu.get("id")
+    else:
+        check_campus_access(_get_student_campus_id(student_id, db), campus_id, current_user)
 
-    results = [s for s in SUBMISSIONS if s["student_id"] == student_id or s["student_name"].lower() == current_user.full_name.lower()]
+    results = [s for s in SUBMISSIONS if s["student_id"] == student_id]
     return {"success": True, "data": results}
 
 # 8. Examinations, Schedules, Marks & Report Cards
 @router.get("/examinations")
-def get_examinations(db: Session = Depends(get_db)):
+def get_examinations(
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
+    is_super = "SUPER_ADMIN" in get_user_roles(current_user)
     try:
-        db_exams = db.query(ExaminationModel).order_by(ExaminationModel.start_date.desc()).all()
+        q = db.query(ExaminationModel)
+        if not is_super and campus_id:
+            q = q.filter(ExaminationModel.campus_id == campus_id)
+        db_exams = q.order_by(ExaminationModel.start_date.desc()).all()
         if db_exams:
             formatted = []
             for e in db_exams:
@@ -3135,8 +3463,9 @@ def get_examinations(db: Session = Depends(get_db)):
             return {"success": True, "data": formatted}
     except Exception:
         pass
+    scoped_exams = EXAMINATIONS if is_super or not campus_id else [e for e in EXAMINATIONS if e.get("campus_id", "c-downtown-01") == campus_id]
     formatted = []
-    for e in EXAMINATIONS:
+    for e in scoped_exams:
         formatted.append({
             "id": e["id"],
             "campusId": e.get("campus_id", "c-downtown-01"),
@@ -3169,13 +3498,11 @@ class ExaminationCreate(BaseModel):
     is_published: Optional[bool] = True
 
 @router.post("/examinations", status_code=status.HTTP_201_CREATED)
-def create_examination(req: ExaminationCreate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    caller_roles = get_user_roles(current_user)
-    if "STUDENT" in caller_roles and not any(r in caller_roles for r in ["TEACHER", "ADMIN", "SCHOOL_ADMIN", "SUPER_ADMIN", "PRINCIPAL"]):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Forbidden: Students cannot create examination cycles."
-        )
+def create_examination(
+    req: ExaminationCreate,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
+    db: Session = Depends(get_db)
+):
     
     st_date = req.startDate or req.start_date
     en_date = req.endDate or req.end_date
@@ -3227,17 +3554,30 @@ def create_examination(req: ExaminationCreate, current_user: User = Depends(get_
 def get_exam_schedules(
     examination_id: Optional[str] = Query(None, alias="examinationId"),
     section_id: Optional[str] = Query(None, alias="sectionId"),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
 ):
+    is_super = "SUPER_ADMIN" in get_user_roles(current_user)
+    exam_campus_map = {e["id"]: e.get("campus_id") or e.get("campusId") for e in EXAMINATIONS}
+    try:
+        for db_ex in db.query(ExaminationModel).all():
+            exam_campus_map[db_ex.id] = db_ex.campus_id
+    except Exception:
+        pass
+
     results = EXAM_SCHEDULES
-    if current_user:
-        roles = get_user_roles(current_user)
-        if "STUDENT" in roles and not any(r in roles for r in ["TEACHER", "ADMIN", "SCHOOL_ADMIN", "SUPER_ADMIN"]):
-            stu = resolve_student_for_user(current_user)
-            stu_sec = stu.get("section_id", "sec-10a")
-            pub_exam_ids = {e["id"] for e in EXAMINATIONS if e.get("is_published", True)}
-            results = [s for s in results if s.get("section_id") == stu_sec and s.get("examination_id") in pub_exam_ids]
-            return {"success": True, "data": results}
+    if not is_super:
+        results = [
+            s for s in results
+            if exam_campus_map.get(s.get("examination_id") or s.get("examinationId")) == campus_id
+        ]
+    if _is_student_only_caller(current_user):
+        stu = resolve_student_for_user(current_user, db)
+        stu_sec = stu.get("section_id", "sec-10a")
+        pub_exam_ids = {e["id"] for e in EXAMINATIONS if e.get("is_published", True)}
+        results = [s for s in results if s.get("section_id") == stu_sec and s.get("examination_id") in pub_exam_ids]
+        return {"success": True, "data": results}
 
     if examination_id:
         results = [s for s in results if s.get("examination_id") == examination_id or s.get("examinationId") == examination_id]
@@ -3269,13 +3609,10 @@ class ExamScheduleCreate(BaseModel):
     passing_marks: Optional[float] = None
 
 @router.post("/examinations/schedules", status_code=status.HTTP_201_CREATED)
-def create_exam_schedule(req: ExamScheduleCreate, current_user: User = Depends(get_current_user)):
-    caller_roles = get_user_roles(current_user)
-    if "STUDENT" in caller_roles and not any(r in caller_roles for r in ["TEACHER", "ADMIN", "SCHOOL_ADMIN", "SUPER_ADMIN", "PRINCIPAL"]):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Forbidden: Students cannot schedule examinations."
-        )
+def create_exam_schedule(
+    req: ExamScheduleCreate,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"]))
+):
         
     ex_id = req.examinationId or req.examination_id or (EXAMINATIONS[0]["id"] if EXAMINATIONS else "exam-mid26")
     sec_id = req.sectionId or req.section_id or "sec-10a"
@@ -3364,31 +3701,34 @@ def format_exam_mark(m: dict) -> dict:
 def get_exam_marks(
     schedule_id: Optional[str] = Query(None, alias="scheduleId"),
     student_id: Optional[str] = Query(None, alias="studentId"),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
 ):
     results = EXAM_MARKS
-    if current_user:
-        roles = get_user_roles(current_user)
-        if "STUDENT" in roles and not any(r in roles for r in ["TEACHER", "ADMIN", "SCHOOL_ADMIN", "SUPER_ADMIN"]):
-            stu = resolve_student_for_user(current_user)
-            results = [m for m in results if m.get("student_id") == stu.get("id")]
-            return {"success": True, "data": [format_exam_mark(m) for m in results]}
+    if _is_student_only_caller(current_user):
+        stu = _enforce_student_ownership(student_id, current_user, db)
+        results = [m for m in results if m.get("student_id") == stu.get("id")]
+        return {"success": True, "data": [format_exam_mark(m) for m in results]}
+    elif student_id:
+        check_campus_access(_get_student_campus_id(student_id, db), campus_id, current_user)
 
     if schedule_id:
         results = [m for m in results if m.get("exam_schedule_id") == schedule_id]
     if student_id:
         results = [m for m in results if m.get("student_id") == student_id]
+    if "SUPER_ADMIN" not in get_user_roles(current_user):
+        results = [m for m in results if (_get_student_campus_id(m.get("student_id"), db) == campus_id)]
         
     return {"success": True, "data": [format_exam_mark(m) for m in results]}
 
 @router.post("/examinations/marks")
-def record_exam_marks(payload: dict, current_user: User = Depends(get_current_user)):
-    caller_roles = get_user_roles(current_user)
-    if "STUDENT" in caller_roles and not any(r in caller_roles for r in ["TEACHER", "ADMIN", "SCHOOL_ADMIN", "SUPER_ADMIN", "PRINCIPAL"]):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Forbidden: Students cannot record or modify examination marks."
-        )
+def record_exam_marks(
+    payload: dict,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
     
     entries = []
     if "marks" in payload and isinstance(payload["marks"], list):
@@ -3405,6 +3745,7 @@ def record_exam_marks(payload: dict, current_user: User = Depends(get_current_us
         raw_marks = entry.get("marks_obtained") if entry.get("marks_obtained") is not None else entry.get("marksObtained")
         if sched_id is None or stu_id is None or raw_marks is None:
             continue
+        check_campus_access(_get_student_campus_id(stu_id, db), campus_id, current_user)
             
         marks_obt = float(raw_marks)
         sched = next((s for s in EXAM_SCHEDULES if s["id"] == sched_id), None)
@@ -3476,13 +3817,15 @@ def record_exam_marks(payload: dict, current_user: User = Depends(get_current_us
 def get_report_card(
     student_id: str,
     examination_id: Optional[str] = Query(None, alias="examinationId"),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
 ):
-    if current_user:
-        roles = get_user_roles(current_user)
-        if "STUDENT" in roles and not any(r in roles for r in ["TEACHER", "ADMIN", "SCHOOL_ADMIN", "SUPER_ADMIN"]):
-            stu = resolve_student_for_user(current_user)
-            student_id = stu.get("id", "stu-aryan-01")
+    if _is_student_only_caller(current_user):
+        stu = _enforce_student_ownership(student_id, current_user, db)
+        student_id = stu.get("id")
+    else:
+        check_campus_access(_get_student_campus_id(student_id, db), campus_id, current_user)
 
     stu = next((s for s in STUDENTS if s["id"] == student_id), None)
     if not stu:
@@ -3576,25 +3919,42 @@ def get_report_card(
     }
 
 @router.get("/examinations/students/{student_id}/marks")
-def get_student_marks(student_id: str):
+def get_student_marks(
+    student_id: str,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
+    if _is_student_only_caller(current_user):
+        stu = _enforce_student_ownership(student_id, current_user, db)
+        student_id = stu.get("id")
+    else:
+        check_campus_access(_get_student_campus_id(student_id, db), campus_id, current_user)
     return {"success": True, "data": [m for m in STUDENT_MARKS if m["student_id"] == student_id]}
 
 # 10. Digital Documents Locker
 @router.get("/documents")
 def get_student_documents(
     student_id: Optional[str] = Query(None, alias="studentId"),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
 ):
     target_student_id = student_id
-    if current_user:
-        roles = get_user_roles(current_user)
-        if "STUDENT" in roles and not any(r in roles for r in ["TEACHER", "ADMIN", "SCHOOL_ADMIN", "SUPER_ADMIN"]):
-            stu = resolve_student_for_user(current_user)
-            target_student_id = stu.get("id")
+    if _is_student_only_caller(current_user):
+        stu = _enforce_student_ownership(student_id, current_user, db)
+        target_student_id = stu.get("id")
+    elif target_student_id:
+        check_campus_access(_get_student_campus_id(target_student_id, db), campus_id, current_user)
 
     results = DOCUMENTS
     if target_student_id:
         results = [d for d in results if d.get("student_id") == target_student_id]
+    elif "SUPER_ADMIN" not in get_user_roles(current_user) and campus_id:
+        results = [
+            d for d in results
+            if (_get_student_campus_id(d.get("student_id"), db) or "c-downtown-01") == campus_id
+        ]
         
     return {"success": True, "data": results}
 
@@ -3609,10 +3969,18 @@ class DocumentUploadRequest(BaseModel):
 @router.post("/documents/upload", status_code=status.HTTP_201_CREATED)
 def upload_student_document(
     req: DocumentUploadRequest,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
 ):
-    stu = resolve_student_for_user(current_user)
-    student_id = req.student_id or stu.get("id", "stu-aryan-01")
+    if _is_student_only_caller(current_user):
+        stu = _enforce_student_ownership(req.student_id, current_user, db)
+        student_id = stu.get("id")
+    else:
+        if not req.student_id:
+            raise HTTPException(status_code=400, detail="student_id is required for staff uploads.")
+        check_campus_access(_get_student_campus_id(req.student_id, db), campus_id, current_user)
+        student_id = req.student_id
     
     if not req.title.strip():
         raise HTTPException(status_code=400, detail="Document title is required.")
@@ -3647,10 +4015,19 @@ def upload_student_document(
     return {"success": True, "data": new_doc, "message": "Document uploaded and verified in locker."}
 
 @router.get("/documents/{document_id}/download-signed")
-def download_signed_document(document_id: str, current_user: Optional[User] = Depends(get_current_user_optional)):
+def download_signed_document(
+    document_id: str,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
     doc = next((d for d in DOCUMENTS if d["id"] == document_id), None)
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")
+    if _is_student_only_caller(current_user):
+        _enforce_student_ownership(doc.get("student_id"), current_user, db)
+    else:
+        check_campus_access(_get_student_campus_id(doc.get("student_id"), db), campus_id, current_user)
     if not doc.get("has_signed_copy", False):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -3667,10 +4044,19 @@ def download_signed_document(document_id: str, current_user: Optional[User] = De
     }
 
 @router.get("/documents/{document_id}/download")
-def download_original_document(document_id: str):
+def download_original_document(
+    document_id: str,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
     doc = next((d for d in DOCUMENTS if d["id"] == document_id), None)
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")
+    if _is_student_only_caller(current_user):
+        _enforce_student_ownership(doc.get("student_id"), current_user, db)
+    else:
+        check_campus_access(_get_student_campus_id(doc.get("student_id"), db), campus_id, current_user)
     return {
         "success": True,
         "document_id": doc["id"],
@@ -3680,10 +4066,19 @@ def download_original_document(document_id: str):
     }
 
 @router.delete("/documents/{document_id}")
-def delete_student_document(document_id: str, current_user: User = Depends(get_current_user)):
+def delete_student_document(
+    document_id: str,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
     doc = next((d for d in DOCUMENTS if d["id"] == document_id), None)
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")
+    if _is_student_only_caller(current_user):
+        _enforce_student_ownership(doc.get("student_id"), current_user, db)
+    else:
+        check_campus_access(_get_student_campus_id(doc.get("student_id"), db), campus_id, current_user)
     DOCUMENTS.remove(doc)
     return {"success": True, "message": f"Document '{doc['title']}' deleted successfully."}
 
@@ -3769,17 +4164,29 @@ class InvoiceCreate(BaseModel):
     notes: Optional[str] = None
 
 @router.get("/finance/fee-structures")
-def get_fee_structures():
-    return {"success": True, "data": [format_fee_structure(fs) for fs in FEE_STRUCTURES]}
+def get_fee_structures(
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+):
+    is_super = "SUPER_ADMIN" in get_user_roles(current_user)
+    scoped = FEE_STRUCTURES if is_super or not campus_id else [
+        fs for fs in FEE_STRUCTURES if (fs.get("campus_id") or fs.get("campusId", "c-downtown-01")) == campus_id
+    ]
+    return {"success": True, "data": [format_fee_structure(fs) for fs in scoped]}
 
 @router.post("/finance/fee-structures", status_code=status.HTTP_201_CREATED)
-def create_fee_structure(req: FeeStructureCreate):
+def create_fee_structure(
+    req: FeeStructureCreate,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+):
     new_id = f"fs-{len(FEE_STRUCTURES)+1:02d}"
     c_grade = req.classGrade or req.class_name or "Grade 10"
     category = req.feeCategory or req.fee_category or "TUITION"
+    assigned_campus = campus_id or current_user.default_campus_id or "c-downtown-01"
     fs_item = {
         "id": new_id,
-        "campus_id": "c-downtown-01",
+        "campus_id": assigned_campus,
         "academic_year_id": req.academicYearId or req.academic_year_id or "ay-2026",
         "class_name": c_grade,
         "fee_category": category,
@@ -3793,10 +4200,21 @@ def create_fee_structure(req: FeeStructureCreate):
     return {"success": True, "data": format_fee_structure(fs_item), "message": "Fee structure head defined successfully"}
 
 @router.get("/finance/reconcile")
-def get_finance_reconciliation():
-    total_invoiced = sum(i["total"] for i in INVOICES)
-    total_collected = sum(p["amount"] for p in PAYMENTS)
-    total_pending = sum(i["balance"] for i in INVOICES)
+def get_finance_reconciliation(
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+):
+    is_super = "SUPER_ADMIN" in get_user_roles(current_user)
+    scoped_invoices = INVOICES if is_super or not campus_id else [
+        i for i in INVOICES if (i.get("campus_id") or i.get("campusId", "c-downtown-01")) == campus_id
+    ]
+    scoped_inv_ids = {i["id"] for i in scoped_invoices}
+    scoped_payments = PAYMENTS if is_super or not campus_id else [
+        p for p in PAYMENTS if p.get("invoice_id") in scoped_inv_ids or (p.get("campus_id") or "c-downtown-01") == campus_id
+    ]
+    total_invoiced = sum(i["total"] for i in scoped_invoices)
+    total_collected = sum(p["amount"] for p in scoped_payments)
+    total_pending = sum(i["balance"] for i in scoped_invoices)
     rate = round((total_collected / total_invoiced * 100), 1) if total_invoiced > 0 else 100.0
     return {
         "success": True,
@@ -3805,14 +4223,28 @@ def get_finance_reconciliation():
             "total_invoices": total_invoiced,
             "total_pending": total_pending,
             "collection_rate_pct": rate,
-            "transaction_count": len(PAYMENTS)
+            "transaction_count": len(scoped_payments)
         }
     }
 
 @router.get("/finance/invoices")
-def get_invoices(student_id: Optional[str] = None, db: Session = Depends(get_db)):
+def get_invoices(
+    student_id: Optional[str] = None,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
+    is_student = _is_student_only_caller(current_user)
+    is_super = "SUPER_ADMIN" in get_user_roles(current_user)
+    if is_student:
+        owned = _enforce_student_ownership(student_id, current_user, db)
+        student_id = owned.get("id")
+    elif student_id:
+        check_campus_access(_get_student_campus_id(student_id, db), campus_id, current_user)
     try:
         q = db.query(InvoiceModel)
+        if not is_student and not is_super and campus_id:
+            q = q.filter(InvoiceModel.campus_id == campus_id)
         if student_id:
             q = q.filter(InvoiceModel.student_id == student_id)
         db_invoices = q.order_by(InvoiceModel.created_at.desc()).all()
@@ -3821,6 +4253,7 @@ def get_invoices(student_id: Optional[str] = None, db: Session = Depends(get_db)
             for i in db_invoices:
                 data.append(format_invoice({
                     "id": i.id,
+                    "campus_id": i.campus_id,
                     "invoice_number": i.invoice_number,
                     "student_id": i.student_id,
                     "subtotal": float(i.subtotal or 0.0),
@@ -3835,15 +4268,18 @@ def get_invoices(student_id: Optional[str] = None, db: Session = Depends(get_db)
     except Exception:
         pass
     invs = INVOICES
+    if not is_student and not is_super and campus_id:
+        invs = [i for i in invs if (i.get("campus_id") or i.get("campusId", "c-downtown-01")) == campus_id]
     if student_id:
-        invs = [i for i in INVOICES if i["student_id"] == student_id or i.get("studentId") == student_id]
+        invs = [i for i in invs if i["student_id"] == student_id or i.get("studentId") == student_id]
     return {"success": True, "data": [format_invoice(i) for i in invs]}
 
 @router.post("/finance/invoices", status_code=status.HTTP_201_CREATED)
 def create_invoice(
     req: InvoiceCreate, 
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
 ):
     caller_roles = get_user_roles(current_user)
     if not any(r in caller_roles for r in ["ACCOUNTANT", "ADMIN", "SCHOOL_ADMIN", "SUPER_ADMIN"]):
@@ -3855,6 +4291,8 @@ def create_invoice(
     stu_id = req.studentId or req.student_id or ""
     all_students = get_all_merged_students(db)
     student = next((s for s in all_students if s["id"] == stu_id or s.get("admission_number") == stu_id or s.get("admissionNumber") == stu_id), None)
+    if student:
+        check_campus_access(student.get("campus_id") or student.get("campusId", "c-downtown-01"), campus_id, current_user)
     stu_name = (student.get("fullName") or student.get("full_name") or "Enrolled Student") if student else "Student"
     
     # Calculate total from line items if provided
@@ -3988,14 +4426,37 @@ def create_invoice(
     }
 
 @router.get("/finance/invoices/{invoice_id}")
-def get_invoice_details(invoice_id: str):
+def get_invoice_details(
+    invoice_id: str,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
     inv = next((i for i in INVOICES if i["id"] == invoice_id or i.get("invoice_number") == invoice_id), None)
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
+    if _is_student_only_caller(current_user):
+        _enforce_student_ownership(inv.get("student_id") or inv.get("studentId"), current_user, db)
+    else:
+        inv_campus = inv.get("campus_id") or inv.get("campusId") or _get_student_campus_id(inv.get("student_id") or inv.get("studentId"), db)
+        check_campus_access(inv_campus, campus_id, current_user)
     return {"success": True, "data": format_invoice(inv)}
 
 @router.get("/finance/payments")
-def get_payments():
+def get_payments(
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT", "STUDENT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
+    if _is_student_only_caller(current_user):
+        owned = resolve_student_for_user(current_user, db)
+        owned_id = owned.get("id")
+        return {"success": True, "data": [p for p in PAYMENTS if p.get("student_id") == owned_id]}
+    if "SUPER_ADMIN" not in get_user_roles(current_user) and campus_id:
+        return {"success": True, "data": [
+            p for p in PAYMENTS
+            if (p.get("campus_id") or _get_student_campus_id(p.get("student_id"), db) or "c-downtown-01") == campus_id
+        ]}
     return {"success": True, "data": PAYMENTS}
 
 class PaymentProcess(BaseModel):
@@ -4005,7 +4466,16 @@ class PaymentProcess(BaseModel):
     transaction_reference: str
 
 @router.post("/finance/payments")
-def process_payment(req: PaymentProcess):
+def process_payment(
+    req: PaymentProcess,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
+):
+    inv_target = next((i for i in INVOICES if i["id"] == req.invoice_id or i.get("invoice_number") == req.invoice_id), None)
+    if inv_target:
+        inv_campus = inv_target.get("campus_id") or inv_target.get("campusId") or _get_student_campus_id(inv_target.get("student_id") or inv_target.get("studentId"), db)
+        check_campus_access(inv_campus, campus_id, current_user)
     # Idempotency check
     existing = next((p for p in PAYMENTS if p["transaction_reference"] == req.transaction_reference), None)
     if existing:
@@ -4040,21 +4510,37 @@ def process_payment(req: PaymentProcess):
 
 # 10. HR & Payroll
 @router.get("/hr/salary-slips")
-def get_salary_slips():
-    return {"success": True, "data": SALARY_SLIPS}
+def get_salary_slips(
+    campus_id: Optional[str] = None,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT"])),
+    resolved_campus_id: Optional[str] = Depends(resolve_campus_context),
+):
+    target_campus = _resolve_requested_campus(campus_id, resolved_campus_id, current_user)
+    is_super = "SUPER_ADMIN" in get_user_roles(current_user)
+    if is_super and not target_campus:
+        return {"success": True, "data": SALARY_SLIPS}
+    return {"success": True, "data": [
+        s for s in SALARY_SLIPS if (s.get("campus_id") or s.get("campusId", "c-downtown-01")) == target_campus
+    ]}
 
 class GeneratePayrollReq(BaseModel):
     month: int
     year: int
+    campus_id: Optional[str] = None
+    campusId: Optional[str] = None
 
 @router.get("/hr/payroll/preview")
 def get_payroll_preview(
     month: int = Query(...),
     year: int = Query(...),
+    campus_id: Optional[str] = None,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT"])),
+    resolved_campus_id: Optional[str] = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
     period_str = f"{year}-{month:02d}"
-    staff_response = get_staff(campus_id=None, q=None, db=db)
+    target_campus = _resolve_requested_campus(campus_id, resolved_campus_id, current_user)
+    staff_response = _get_staff_data(campus_id=target_campus, q=None, db=db)
     staff_list = staff_response.get("data", [])
     
     preview_items = []
@@ -4095,19 +4581,26 @@ def get_payroll_preview(
 @router.post("/hr/generate-payroll")
 def trigger_payroll(
     req: GeneratePayrollReq,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT"])),
+    resolved_campus_id: Optional[str] = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
     period_str = f"{req.year}-{req.month:02d}"
+    target_campus = _resolve_requested_campus(req.campusId or req.campus_id, resolved_campus_id, current_user)
     
     # Duplicate check:
-    existing = [s for s in SALARY_SLIPS if s.get("payroll_month") == period_str or (s.get("month") == req.month and s.get("year") == req.year)]
+    existing = [
+        s for s in SALARY_SLIPS
+        if (s.get("payroll_month") == period_str or (s.get("month") == req.month and s.get("year") == req.year))
+        and (not target_campus or (s.get("campus_id") or s.get("campusId", "c-downtown-01")) == target_campus)
+    ]
     if existing:
         raise HTTPException(
             status_code=400,
             detail=f"Payroll for period {period_str} has already been processed with {len(existing)} slips. Duplicate runs are prohibited."
         )
 
-    staff_response = get_staff(campus_id=None, q=None, db=db)
+    staff_response = _get_staff_data(campus_id=target_campus, q=None, db=db)
     staff_list = staff_response.get("data", [])
     
     newly_generated = []
@@ -4123,6 +4616,8 @@ def trigger_payroll(
         
         slip = {
             "id": f"slip-{s.get('id', 'emp')}-{req.year}{req.month:02d}",
+            "campus_id": s.get("campus_id") or target_campus or "c-downtown-01",
+            "campusId": s.get("campus_id") or target_campus or "c-downtown-01",
             "staff_id": s.get("id"),
             "employee_id": emp_id,
             "employeeId": emp_id,
@@ -4163,48 +4658,96 @@ TRANSPORT_VEHICLES = [
 
 @router.get("/operations/library")
 @router.get("/operations/library/books")
-def get_library_books():
-    return {"success": True, "data": LIBRARY_BOOKS}
+def get_library_books(
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT", "ACCOUNTANT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+):
+    if "SUPER_ADMIN" in get_user_roles(current_user):
+        return {"success": True, "data": LIBRARY_BOOKS}
+    return {"success": True, "data": [
+        b for b in LIBRARY_BOOKS if (b.get("campus_id") or b.get("campusId")) == campus_id
+    ]}
 
 @router.post("/operations/library/books", status_code=status.HTTP_201_CREATED)
-def create_library_book(book: dict):
+def create_library_book(
+    book: dict,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+):
     new_id = f"bk-{len(LIBRARY_BOOKS)+1:02d}"
     book["id"] = new_id
+    book["campus_id"] = _resolve_requested_campus(book.get("campusId") or book.get("campus_id"), campus_id, current_user)
     LIBRARY_BOOKS.append(book)
     return {"success": True, "data": book}
 
 @router.get("/operations/transport")
 @router.get("/operations/transport/routes")
-def get_transport_routes():
-    return {"success": True, "data": TRANSPORT_ROUTES}
+def get_transport_routes(
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT", "ACCOUNTANT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+):
+    if "SUPER_ADMIN" in get_user_roles(current_user):
+        return {"success": True, "data": TRANSPORT_ROUTES}
+    return {"success": True, "data": [
+        r for r in TRANSPORT_ROUTES if (r.get("campus_id") or r.get("campusId")) == campus_id
+    ]}
 
 @router.post("/operations/transport/routes", status_code=status.HTTP_201_CREATED)
-def create_transport_route(route: dict):
+def create_transport_route(
+    route: dict,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+):
     new_id = f"tr-{len(TRANSPORT_ROUTES)+1:02d}"
     route["id"] = new_id
+    route["campus_id"] = _resolve_requested_campus(route.get("campusId") or route.get("campus_id"), campus_id, current_user)
     TRANSPORT_ROUTES.append(route)
     return {"success": True, "data": route}
 
 @router.get("/operations/transport/vehicles")
-def get_transport_vehicles():
-    return {"success": True, "data": TRANSPORT_VEHICLES}
+def get_transport_vehicles(
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "STUDENT", "ACCOUNTANT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+):
+    if "SUPER_ADMIN" in get_user_roles(current_user):
+        return {"success": True, "data": TRANSPORT_VEHICLES}
+    return {"success": True, "data": [
+        v for v in TRANSPORT_VEHICLES if (v.get("campus_id") or v.get("campusId")) == campus_id
+    ]}
 
 @router.post("/operations/transport/vehicles", status_code=status.HTTP_201_CREATED)
-def create_transport_vehicle(vehicle: dict):
+def create_transport_vehicle(
+    vehicle: dict,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+):
     new_id = f"veh-{len(TRANSPORT_VEHICLES)+1:02d}"
     vehicle["id"] = new_id
+    vehicle["campus_id"] = _resolve_requested_campus(vehicle.get("campusId") or vehicle.get("campus_id"), campus_id, current_user)
     TRANSPORT_VEHICLES.append(vehicle)
     return {"success": True, "data": vehicle}
 
 @router.get("/operations/inventory")
 @router.get("/operations/inventory/items")
-def get_inventory_items():
-    return {"success": True, "data": INVENTORY_ITEMS}
+def get_inventory_items(
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER", "ACCOUNTANT"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+):
+    if "SUPER_ADMIN" in get_user_roles(current_user):
+        return {"success": True, "data": INVENTORY_ITEMS}
+    return {"success": True, "data": [
+        i for i in INVENTORY_ITEMS if (i.get("campus_id") or i.get("campusId")) == campus_id
+    ]}
 
 @router.post("/operations/inventory/items", status_code=status.HTTP_201_CREATED)
-def create_inventory_item(item: dict):
+def create_inventory_item(
+    item: dict,
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
+    campus_id: Optional[str] = Depends(resolve_campus_context),
+):
     new_id = f"inv-{len(INVENTORY_ITEMS)+1:02d}"
     item["id"] = new_id
+    item["campus_id"] = _resolve_requested_campus(item.get("campusId") or item.get("campus_id"), campus_id, current_user)
     INVENTORY_ITEMS.append(item)
     return {"success": True, "data": item}
 

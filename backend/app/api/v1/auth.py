@@ -535,10 +535,13 @@ def register(
     default_campus = db.query(Campus).filter(Campus.is_active == True).first()
     default_campus_id = default_campus.id if default_campus else None
 
-    # Public registration assigns PARENT role
-    public_role = db.query(Role).filter(Role.name == "PARENT").first()
+    # Public registration assigns only the active STUDENT role (PARENT is permanently decommissioned)
+    public_role = db.query(Role).filter(Role.name == "STUDENT").first()
     if not public_role:
-        public_role = db.query(Role).filter(Role.name == "STUDENT").first()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Default student role is not configured."
+        )
 
     new_user = User(
         id=str(uuid.uuid4()),
@@ -570,7 +573,7 @@ def register(
         campus_id=default_campus_id,
         ip_address=request.client.host if request.client else "unknown",
         user_agent=request.headers.get("user-agent"),
-        changes={"email": new_user.email, "assigned_role": public_role.name if public_role else "PARENT"}
+        changes={"email": new_user.email, "assigned_role": public_role.name}
     )
 
     access_token = create_access_token(data={"sub": new_user.id, "email": new_user.email})

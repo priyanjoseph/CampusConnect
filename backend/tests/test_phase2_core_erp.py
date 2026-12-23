@@ -138,21 +138,26 @@ def test_phase2_finance_payment_idempotency(client: TestClient):
 
 def test_phase2_hr_and_operations(client: TestClient):
     admin_headers = get_auth_headers(client, "admin@campusconnect.edu", "Admin123!")
+    super_headers = get_auth_headers(client, "superadmin@campusconnect.edu", "Admin123!")
     # Payroll
     res_hr = client.get("/api/v1/core/hr/salary-slips", headers=admin_headers)
     assert res_hr.status_code == 200
     assert len(res_hr.json()["data"]) >= 1
 
-    # Operations: Library, Transport, Inventory
-    res_lib = client.get("/api/v1/core/operations/library", headers=admin_headers)
+    # Operations: Library, Transport, Inventory (un-scoped static items fail closed for non-SUPER_ADMIN, accessible to SUPER_ADMIN)
+    res_lib_admin = client.get("/api/v1/core/operations/library", headers=admin_headers)
+    assert res_lib_admin.status_code == 200
+    assert res_lib_admin.json()["data"] == []
+
+    res_lib = client.get("/api/v1/core/operations/library", headers=super_headers)
     assert res_lib.status_code == 200
     assert len(res_lib.json()["data"]) >= 2
 
-    res_tr = client.get("/api/v1/core/operations/transport", headers=admin_headers)
+    res_tr = client.get("/api/v1/core/operations/transport", headers=super_headers)
     assert res_tr.status_code == 200
     assert len(res_tr.json()["data"]) >= 1
 
-    res_inv = client.get("/api/v1/core/operations/inventory", headers=admin_headers)
+    res_inv = client.get("/api/v1/core/operations/inventory", headers=super_headers)
     assert res_inv.status_code == 200
     assert len(res_inv.json()["data"]) >= 2
 

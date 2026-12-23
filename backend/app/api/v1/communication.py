@@ -187,7 +187,7 @@ def publish_announcement(
 ):
     """Publish persistent institutional bulletin."""
     user_roles = get_user_roles(current_user)
-    if not any(r in ["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "PRINCIPAL"] for r in user_roles):
+    if not any(r in ["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"] for r in user_roles):
         raise HTTPException(status_code=403, detail="Only administrative staff can publish announcements.")
 
     _ensure_communication_seeded(db)
@@ -296,6 +296,12 @@ def mark_message_read(
     msg = db.query(DirectMessage).filter(DirectMessage.id == message_id).first()
     if not msg:
         raise HTTPException(status_code=404, detail="Message not found")
+    user_roles = get_user_roles(current_user)
+    if msg.recipient_id != current_user.id and "SUPER_ADMIN" not in user_roles:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: You can only mark your own received messages as read."
+        )
     msg.is_read = True
     db.commit()
     return {"message": "Message marked as read", "id": message_id}

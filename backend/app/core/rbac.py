@@ -127,10 +127,6 @@ def resolve_campus_context(
         user_campus_ids.append(current_user.default_campus_id)
 
     if x_campus_id not in user_campus_ids:
-        if current_user.default_campus_id:
-            return current_user.default_campus_id
-        if user_campus_ids:
-            return user_campus_ids[0]
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Access denied: User is not affiliated with campus {x_campus_id}"
