@@ -1,3 +1,4 @@
+import logging
 import uuid
 from typing import List, Optional
 from datetime import date, datetime, time
@@ -5,6 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query, Header
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import func
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 from backend.app.core.database import get_db
 from backend.app.core.security import get_password_hash
@@ -1702,30 +1705,61 @@ def create_student(
     full = f"{first} {last}".strip()
     c_grade = req.classGrade or req.class_name or "Grade 10"
     sec = req.section or req.section_name or "A"
-    new_id = f"stu-{first.lower()}-{len(STUDENTS)+1:02d}"
-    adm_num = f"ADM-2026-{len(STUDENTS)+1:04d}"
-    student_email = getattr(req, "email", None) or f"{first.lower()}.{last.lower()}.{len(STUDENTS)+1:02d}@campusconnect.edu"
+    new_id = f"stu-{first.lower()}-{uuid.uuid4().hex[:6]}"
+    adm_num = f"ADM-2026-{uuid.uuid4().hex[:6].upper()}"
+    student_email = getattr(req, "email", None) or f"{first.lower()}.{last.lower()}.{uuid.uuid4().hex[:4]}@campusconnect.edu"
 
-    # Persist directly into DB User and Role
-    existing_user = db.query(User).filter((User.id == new_id) | (User.email == student_email)).first()
-    if not existing_user:
-        new_db_user = User(
-            id=new_id,
-            email=student_email,
-            full_name=full,
-            phone=req.emergencyPhone or req.emergency_contact_phone or "+1 555-0199",
-            organization_id=current_user.organization_id or "org-global-01",
-            default_campus_id=assigned_campus,
-            is_active=True,
-            status="ACTIVE",
-            password_hash=get_password_hash("Student123!")
-        )
-        db.add(new_db_user)
-        db.flush()
-        student_role = db.query(Role).filter(Role.name == "STUDENT").first()
-        if student_role:
-            db.add(UserRole(user_id=new_db_user.id, role_id=student_role.id))
+    # Persist directly into DB User, Role, UserCampus, and StudentModel
+    try:
+        existing_user = db.query(User).filter((User.id == new_id) | (User.email == student_email)).first()
+        if not existing_user:
+            new_db_user = User(
+                id=new_id,
+                email=student_email,
+                full_name=full,
+                phone=req.emergencyPhone or req.emergency_contact_phone or "+1 555-0199",
+                organization_id=current_user.organization_id or "org-global-01",
+                default_campus_id=assigned_campus,
+                is_active=True,
+                status="ACTIVE",
+                password_hash=get_password_hash("Student123!")
+            )
+            db.add(new_db_user)
+            db.flush()
+            student_role = db.query(Role).filter(Role.name == "STUDENT").first()
+            if student_role:
+                db.add(UserRole(user_id=new_db_user.id, role_id=student_role.id))
+            db.add(UserCampus(user_id=new_db_user.id, campus_id=assigned_campus, is_primary=True))
+
+        if not db.query(StudentModel).filter(StudentModel.id == new_id).first():
+            cls_row = db.query(SchoolClassModel).filter(SchoolClassModel.name == c_grade).first()
+            sec_row = db.query(ClassSectionModel).filter(ClassSectionModel.name.ilike(f"%{sec}%")).first()
+            if cls_row and sec_row:
+                db.add(StudentModel(
+                    id=new_id,
+                    campus_id=assigned_campus,
+                    admission_number=adm_num,
+                    roll_number=str(len(STUDENTS) + 1),
+                    first_name=first,
+                    last_name=last,
+                    date_of_birth=date(2010, 1, 1),
+                    gender=(req.gender or "MALE").upper(),
+                    email=student_email,
+                    phone=req.emergencyPhone or req.emergency_contact_phone or "+1 555-0199",
+                    address=req.address,
+                    class_id=cls_row.id,
+                    section_id=sec_row.id,
+                    admission_date=date.today(),
+                    status="ACTIVE"
+                ))
         db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to persist student record in database")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to persist student record."
+        )
 
     item = {
         "id": new_id,
@@ -2088,11 +2122,34 @@ def create_staff(
             db.add(UserRole(user_id=user_record.id, role_id=teacher_role.id))
             db.commit()
 
-    emp_id = f"EMP-{user_record.id[-4:].upper()}" if len(user_record.id) >= 4 else "EMP-2026-9999"
+    emp_id = f"EMP-{user_record.id[-4:].upper()}" if len(user_record.id) >= 4 else f"EMP-{uuid.uuid4().hex[:6].upper()}"
     dept = payload.department or payload.department_name or "Science & Mathematics"
     desig = payload.designation or "Senior Teacher"
     qual = payload.qualification or "M.Sc., B.Ed."
     workload = payload.workloadPeriodsPerWeek or payload.workload_periods_per_week or 24
+
+    try:
+        if not db.query(StaffMemberModel).filter(StaffMemberModel.user_id == user_record.id).first():
+            db.add(StaffMemberModel(
+                id=f"staff-{uuid.uuid4().hex[:8]}",
+                campus_id=campus_id,
+                user_id=user_record.id,
+                employee_id=emp_id,
+                designation=desig,
+                staff_type="TEACHING",
+                joining_date=date.today(),
+                qualification=qual,
+                basic_salary=65000.00,
+                status="ACTIVE"
+            ))
+            db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to persist staff member in database")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to persist staff member record."
+        )
 
     staff_dict = {
         "id": user_record.id,
@@ -4167,8 +4224,28 @@ class InvoiceCreate(BaseModel):
 def get_fee_structures(
     current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT"])),
     campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
 ):
     is_super = "SUPER_ADMIN" in get_user_roles(current_user)
+    q = db.query(FeeStructureModel)
+    if not is_super and campus_id:
+        q = q.filter(FeeStructureModel.campus_id == campus_id)
+    db_rows = q.order_by(FeeStructureModel.created_at.desc()).all()
+    if db_rows:
+        classes_map = {c.id: c.name for c in db.query(SchoolClassModel).all()}
+        return {"success": True, "data": [
+            format_fee_structure({
+                "id": fs.id,
+                "campus_id": fs.campus_id,
+                "academic_year_id": fs.academic_year_id,
+                "class_id": fs.class_id,
+                "class_name": classes_map.get(fs.class_id, "Grade 10"),
+                "name": fs.name,
+                "total_amount": float(fs.total_amount or 0.0),
+                "due_date": fs.due_date.isoformat() if fs.due_date else "",
+                "status": fs.status,
+            }) for fs in db_rows
+        ]}
     scoped = FEE_STRUCTURES if is_super or not campus_id else [
         fs for fs in FEE_STRUCTURES if (fs.get("campus_id") or fs.get("campusId", "c-downtown-01")) == campus_id
     ]
@@ -4179,21 +4256,48 @@ def create_fee_structure(
     req: FeeStructureCreate,
     current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT"])),
     campus_id: Optional[str] = Depends(resolve_campus_context),
+    db: Session = Depends(get_db)
 ):
-    new_id = f"fs-{len(FEE_STRUCTURES)+1:02d}"
+    new_id = f"fs-{uuid.uuid4().hex[:8]}"
     c_grade = req.classGrade or req.class_name or "Grade 10"
     category = req.feeCategory or req.fee_category or "TUITION"
     assigned_campus = campus_id or current_user.default_campus_id or "c-downtown-01"
+    ay_id = req.academicYearId or req.academic_year_id or "ay-2026"
+    fs_name = f"{c_grade} {category} Fee"
+
+    ay_row = db.query(AcademicYearModel).filter(AcademicYearModel.id == ay_id).first() or db.query(AcademicYearModel).first()
+    cls_row = db.query(SchoolClassModel).filter(SchoolClassModel.name == c_grade).first() or db.query(SchoolClassModel).first()
+    if ay_row and cls_row:
+        try:
+            db.add(FeeStructureModel(
+                id=new_id,
+                campus_id=assigned_campus,
+                academic_year_id=ay_row.id,
+                class_id=cls_row.id,
+                name=fs_name,
+                total_amount=req.amount,
+                due_date=date(2026, 12, 15),
+                status="ACTIVE"
+            ))
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("Failed to persist fee structure in database")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to persist fee structure."
+            )
+
     fs_item = {
         "id": new_id,
         "campus_id": assigned_campus,
-        "academic_year_id": req.academicYearId or req.academic_year_id or "ay-2026",
+        "academic_year_id": ay_id,
         "class_name": c_grade,
         "fee_category": category,
         "amount": req.amount,
         "total_amount": req.amount,
         "frequency": req.frequency or "QUARTERLY",
-        "name": f"{c_grade} {category} Fee",
+        "name": fs_name,
         "status": "ACTIVE"
     }
     FEE_STRUCTURES.append(fs_item)
@@ -4241,32 +4345,33 @@ def get_invoices(
         student_id = owned.get("id")
     elif student_id:
         check_campus_access(_get_student_campus_id(student_id, db), campus_id, current_user)
-    try:
-        q = db.query(InvoiceModel)
-        if not is_student and not is_super and campus_id:
-            q = q.filter(InvoiceModel.campus_id == campus_id)
-        if student_id:
-            q = q.filter(InvoiceModel.student_id == student_id)
-        db_invoices = q.order_by(InvoiceModel.created_at.desc()).all()
-        if db_invoices:
-            data = []
-            for i in db_invoices:
-                data.append(format_invoice({
-                    "id": i.id,
-                    "campus_id": i.campus_id,
-                    "invoice_number": i.invoice_number,
-                    "student_id": i.student_id,
-                    "subtotal": float(i.subtotal or 0.0),
-                    "discount": float(i.discount_amount or 0.0),
-                    "total": float(i.total_amount or 0.0),
-                    "paid": float(i.paid_amount or 0.0),
-                    "balance": float(i.balance_amount or 0.0),
-                    "due_date": i.due_date.isoformat() if i.due_date else "",
-                    "status": i.status
-                }))
-            return {"success": True, "data": data}
-    except Exception:
-        pass
+
+    q = db.query(InvoiceModel, StudentModel).join(StudentModel, InvoiceModel.student_id == StudentModel.id)
+    if not is_student and not is_super and campus_id:
+        q = q.filter(StudentModel.campus_id == campus_id)
+    if student_id:
+        q = q.filter((InvoiceModel.student_id == student_id) | (StudentModel.admission_number == student_id))
+    db_rows = q.order_by(InvoiceModel.created_at.desc()).all()
+    if db_rows:
+        data = []
+        for i, stu_row in db_rows:
+            data.append(format_invoice({
+                "id": i.id,
+                "campus_id": stu_row.campus_id,
+                "invoice_number": i.invoice_number,
+                "student_id": i.student_id,
+                "student_name": f"{stu_row.first_name} {stu_row.last_name}".strip(),
+                "admission_number": stu_row.admission_number,
+                "subtotal": float(i.subtotal or 0.0),
+                "discount": float(i.discount_amount or 0.0),
+                "total": float(i.total_amount or 0.0),
+                "paid": float(i.paid_amount or 0.0),
+                "balance": float(i.balance_amount or 0.0),
+                "due_date": i.due_date.isoformat() if i.due_date else "",
+                "status": i.status
+            }))
+        return {"success": True, "data": data}
+
     invs = INVOICES
     if not is_student and not is_super and campus_id:
         invs = [i for i in invs if (i.get("campus_id") or i.get("campusId", "c-downtown-01")) == campus_id]
@@ -4332,34 +4437,53 @@ def create_invoice(
     creator_id = current_user.id if current_user else "usr-accountant-01"
     campus_id = student.get("campus_id", "c-downtown-01") if student else "c-downtown-01"
     
-    # Persist to MySQL invoices table
-    try:
-        db_student = db.query(StudentModel).filter(
-            (StudentModel.id == stu_id) | (StudentModel.admission_number == stu_id)
-        ).first()
-        student_pk = db_student.id if db_student else "stu-aryan-01"
-        fs = db.query(FeeStructureModel).first()
-        fs_id = fs.id if fs else "fs-gr10-annual"
-        parsed_due = datetime.strptime(d_date[:10], "%Y-%m-%d").date() if isinstance(d_date, str) else d_date
-        
-        db_inv = InvoiceModel(
-            id=new_id,
-            invoice_number=inv_num,
-            student_id=student_pk,
-            fee_structure_id=fs_id,
-            subtotal=total_amount,
-            discount_amount=0.00,
-            late_fee=0.00,
-            total_amount=total_amount,
-            paid_amount=0.00,
-            balance_amount=total_amount,
-            due_date=parsed_due,
-            status="PENDING"
-        )
-        db.add(db_inv)
-        db.commit()
-    except Exception as e:
-        db.rollback()
+    # Persist to invoices (and approval_requests if needed)
+    db_student = db.query(StudentModel).filter(
+        (StudentModel.id == stu_id) | (StudentModel.admission_number == stu_id)
+    ).first()
+    fs = db.query(FeeStructureModel).first()
+    if db_student and fs:
+        try:
+            parsed_due = datetime.strptime(d_date[:10], "%Y-%m-%d").date() if isinstance(d_date, str) else d_date
+            db_inv = InvoiceModel(
+                id=new_id,
+                invoice_number=inv_num,
+                student_id=db_student.id,
+                fee_structure_id=fs.id,
+                subtotal=total_amount,
+                discount_amount=0.00,
+                late_fee=0.00,
+                total_amount=total_amount,
+                paid_amount=0.00,
+                balance_amount=total_amount,
+                due_date=parsed_due,
+                status="PENDING"
+            )
+            db.add(db_inv)
+            if needs_approval:
+                from backend.app.models.erp import ApprovalRequest as ApprovalRequestModel
+                db.add(ApprovalRequestModel(
+                    id=f"appr-{uuid.uuid4().hex[:8]}",
+                    campus_id=campus_id,
+                    workflow_type="INVOICE",
+                    entity_id=new_id,
+                    entity_title=f"Student Fee Invoice {inv_num} for {stu_name} (${total_amount:,.2f})",
+                    applicant_id=creator_id,
+                    applicant_name=creator_name,
+                    current_stage=1,
+                    total_stages=1,
+                    status="PENDING",
+                    approver_role="SCHOOL_ADMIN",
+                    comments=f"Invoice {inv_num} generated by {creator_name} for student {stu_name}. Total: ${total_amount:,.2f}."[:255],
+                ))
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("Failed to persist invoice in database")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to persist invoice."
+            )
 
     inv_item = {
         "id": new_id,
@@ -4432,7 +4556,31 @@ def get_invoice_details(
     campus_id: Optional[str] = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
-    inv = next((i for i in INVOICES if i["id"] == invoice_id or i.get("invoice_number") == invoice_id), None)
+    db_row = (
+        db.query(InvoiceModel, StudentModel)
+        .join(StudentModel, InvoiceModel.student_id == StudentModel.id)
+        .filter((InvoiceModel.id == invoice_id) | (InvoiceModel.invoice_number == invoice_id))
+        .first()
+    )
+    if db_row:
+        i, stu_row = db_row
+        inv = {
+            "id": i.id,
+            "campus_id": stu_row.campus_id,
+            "invoice_number": i.invoice_number,
+            "student_id": i.student_id,
+            "student_name": f"{stu_row.first_name} {stu_row.last_name}".strip(),
+            "admission_number": stu_row.admission_number,
+            "subtotal": float(i.subtotal or 0.0),
+            "discount": float(i.discount_amount or 0.0),
+            "total": float(i.total_amount or 0.0),
+            "paid": float(i.paid_amount or 0.0),
+            "balance": float(i.balance_amount or 0.0),
+            "due_date": i.due_date.isoformat() if i.due_date else "",
+            "status": i.status,
+        }
+    else:
+        inv = next((i for i in INVOICES if i["id"] == invoice_id or i.get("invoice_number") == invoice_id), None)
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
     if _is_student_only_caller(current_user):
@@ -4448,11 +4596,36 @@ def get_payments(
     campus_id: Optional[str] = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
-    if _is_student_only_caller(current_user):
+    is_student = _is_student_only_caller(current_user)
+    is_super = "SUPER_ADMIN" in get_user_roles(current_user)
+    q = db.query(PaymentModel, StudentModel).join(StudentModel, PaymentModel.student_id == StudentModel.id)
+    if is_student:
         owned = resolve_student_for_user(current_user, db)
         owned_id = owned.get("id")
+        q = q.filter(PaymentModel.student_id == owned_id)
+    elif not is_super and campus_id:
+        q = q.filter(StudentModel.campus_id == campus_id)
+    db_rows = q.order_by(PaymentModel.payment_date.desc()).all()
+    if db_rows:
+        return {"success": True, "data": [
+            {
+                "id": p.id,
+                "receipt_number": p.receipt_number,
+                "invoice_id": p.invoice_id,
+                "student_id": p.student_id,
+                "student_name": f"{stu_row.first_name} {stu_row.last_name}".strip(),
+                "campus_id": stu_row.campus_id,
+                "amount": float(p.amount or 0.0),
+                "payment_method": p.payment_method,
+                "transaction_reference": p.transaction_reference,
+                "status": p.status,
+                "reconciled": bool(p.reconciled),
+                "payment_date": p.payment_date.isoformat() if p.payment_date else "",
+            } for p, stu_row in db_rows
+        ]}
+    if is_student:
         return {"success": True, "data": [p for p in PAYMENTS if p.get("student_id") == owned_id]}
-    if "SUPER_ADMIN" not in get_user_roles(current_user) and campus_id:
+    if not is_super and campus_id:
         return {"success": True, "data": [
             p for p in PAYMENTS
             if (p.get("campus_id") or _get_student_campus_id(p.get("student_id"), db) or "c-downtown-01") == campus_id
@@ -4472,11 +4645,91 @@ def process_payment(
     campus_id: Optional[str] = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
+    # DB-backed idempotency check first
+    existing_db_pay = db.query(PaymentModel).filter(PaymentModel.transaction_reference == req.transaction_reference).first()
+    if existing_db_pay:
+        stu_row = db.query(StudentModel).filter(StudentModel.id == existing_db_pay.student_id).first()
+        check_campus_access(stu_row.campus_id if stu_row else None, campus_id, current_user)
+        return {
+            "success": True,
+            "data": {
+                "id": existing_db_pay.id,
+                "receipt_number": existing_db_pay.receipt_number,
+                "invoice_id": existing_db_pay.invoice_id,
+                "student_id": existing_db_pay.student_id,
+                "student_name": f"{stu_row.first_name} {stu_row.last_name}".strip() if stu_row else "Student",
+                "amount": float(existing_db_pay.amount or 0.0),
+                "payment_method": existing_db_pay.payment_method,
+                "transaction_reference": existing_db_pay.transaction_reference,
+                "status": existing_db_pay.status,
+                "reconciled": bool(existing_db_pay.reconciled),
+                "payment_date": existing_db_pay.payment_date.isoformat() if existing_db_pay.payment_date else "",
+            },
+            "message": "Payment already processed (idempotent)"
+        }
+
+    db_inv_row = (
+        db.query(InvoiceModel, StudentModel)
+        .join(StudentModel, InvoiceModel.student_id == StudentModel.id)
+        .filter((InvoiceModel.id == req.invoice_id) | (InvoiceModel.invoice_number == req.invoice_id))
+        .first()
+    )
+    if db_inv_row:
+        db_inv, db_stu = db_inv_row
+        check_campus_access(db_stu.campus_id, campus_id, current_user)
+        pay_id = f"pay-{uuid.uuid4().hex[:8]}"
+        receipt_num = f"RCP-2026-{uuid.uuid4().hex[:6].upper()}"
+        try:
+            db_pay = PaymentModel(
+                id=pay_id,
+                receipt_number=receipt_num,
+                invoice_id=db_inv.id,
+                student_id=db_inv.student_id,
+                payer_user_id=current_user.id,
+                amount=req.amount,
+                payment_method=req.payment_method,
+                transaction_reference=req.transaction_reference,
+                status="SUCCESS",
+                reconciled=True,
+                payment_date=datetime.utcnow()
+            )
+            db.add(db_pay)
+            new_paid = float(db_inv.paid_amount or 0.0) + float(req.amount)
+            new_bal = max(0.0, float(db_inv.total_amount or 0.0) - new_paid)
+            db_inv.paid_amount = new_paid
+            db_inv.balance_amount = new_bal
+            db_inv.status = "PAID" if new_bal == 0 else "PARTIAL"
+            db.commit()
+            db.refresh(db_pay)
+        except Exception:
+            db.rollback()
+            logger.exception("Failed to process payment in database")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to process payment."
+            )
+
+        pay = {
+            "id": db_pay.id,
+            "receipt_number": db_pay.receipt_number,
+            "invoice_id": db_pay.invoice_id,
+            "student_id": db_pay.student_id,
+            "student_name": f"{db_stu.first_name} {db_stu.last_name}".strip(),
+            "campus_id": db_stu.campus_id,
+            "amount": float(db_pay.amount or 0.0),
+            "payment_method": db_pay.payment_method,
+            "transaction_reference": db_pay.transaction_reference,
+            "status": db_pay.status,
+            "reconciled": True,
+            "payment_date": db_pay.payment_date.isoformat()
+        }
+        PAYMENTS.insert(0, pay)
+        return {"success": True, "data": pay, "message": "Payment processed and receipt generated"}
+
     inv_target = next((i for i in INVOICES if i["id"] == req.invoice_id or i.get("invoice_number") == req.invoice_id), None)
     if inv_target:
         inv_campus = inv_target.get("campus_id") or inv_target.get("campusId") or _get_student_campus_id(inv_target.get("student_id") or inv_target.get("studentId"), db)
         check_campus_access(inv_campus, campus_id, current_user)
-    # Idempotency check
     existing = next((p for p in PAYMENTS if p["transaction_reference"] == req.transaction_reference), None)
     if existing:
         return {"success": True, "data": existing, "message": "Payment already processed (idempotent)"}
@@ -4492,6 +4745,7 @@ def process_payment(
         "invoice_id": inv["id"],
         "student_id": inv["student_id"],
         "student_name": inv["student_name"],
+        "campus_id": inv.get("campus_id", "c-downtown-01"),
         "amount": req.amount,
         "payment_method": req.payment_method,
         "transaction_reference": req.transaction_reference,
@@ -4501,7 +4755,6 @@ def process_payment(
     }
     PAYMENTS.insert(0, pay)
 
-    # Update invoice balances
     inv["paid"] += req.amount
     inv["balance"] = max(0.0, inv["total"] - inv["paid"])
     inv["status"] = "PAID" if inv["balance"] == 0 else "PARTIALLY_PAID"

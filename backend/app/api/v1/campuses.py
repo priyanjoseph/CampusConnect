@@ -113,9 +113,20 @@ def update_campus(
     campus_id: str,
     req: CampusUpdate,
     request: Request,
-    current_user: User = Depends(require_roles(["SUPER_ADMIN", "SCHOOL_ADMIN"])),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
     db: Session = Depends(get_db)
 ):
+    user_roles = get_user_roles(current_user)
+    if "SUPER_ADMIN" not in user_roles:
+        permitted_ids = {uc.campus_id for uc in current_user.campuses if uc.campus_id}
+        if current_user.default_campus_id:
+            permitted_ids.add(current_user.default_campus_id)
+        if campus_id not in permitted_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: You can only update your affiliated campus."
+            )
+
     campus = db.query(Campus).filter(Campus.id == campus_id, Campus.is_active == True).first()
     if not campus:
         raise HTTPException(

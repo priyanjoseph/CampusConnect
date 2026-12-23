@@ -213,7 +213,7 @@ def get_pending_approvals(
 @router.post("/submit", response_model=ApprovalResponse, status_code=status.HTTP_201_CREATED)
 def submit_approval_request(
     payload: ApprovalRequestCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT", "TEACHER"])),
     campus_id: str = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
@@ -244,7 +244,7 @@ def submit_approval_request(
 def execute_approval_action(
     approval_id: str,
     action_data: ApprovalAction,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT", "TEACHER"])),
     campus_id: str = Depends(resolve_campus_context),
     db: Session = Depends(get_db)
 ):
@@ -255,13 +255,25 @@ def execute_approval_action(
         raise HTTPException(status_code=404, detail="Approval request not found")
 
     user_roles = get_user_roles(current_user)
+    if "SUPER_ADMIN" not in user_roles and target.campus_id != campus_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Approval request belongs to another campus."
+        )
     is_accountant_only = "ACCOUNTANT" in user_roles and "SUPER_ADMIN" not in user_roles and "SCHOOL_ADMIN" not in user_roles and "ADMIN" not in user_roles
+    is_teacher_only = "TEACHER" in user_roles and not any(r in user_roles for r in ["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT"])
 
     # Separation of duties: Applicant cannot approve their own request
     if target.applicant_id == current_user.id and "SUPER_ADMIN" not in user_roles:
         raise HTTPException(
             status_code=403,
             detail="Separation of duties violation: You cannot approve a request submitted by yourself."
+        )
+
+    if is_teacher_only and target.approver_role != "TEACHER":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Teachers are not authorized to decide administrative or financial approvals."
         )
 
     if is_accountant_only and target.approver_role in ["SCHOOL_ADMIN", "ADMIN", "PRINCIPAL", "SUPER_ADMIN"]:

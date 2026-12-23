@@ -90,13 +90,16 @@ def get_indexed_documents(
     visible_docs = []
     
     seen_titles = set()
+    is_super = "SUPER_ADMIN" in user_roles
     for chunk in KNOWLEDGE_BASE:
         if chunk.doc_title not in seen_titles:
-            is_accessible = "ALL" in chunk.target_roles or any(r in chunk.target_roles for r in user_roles) or "SUPER_ADMIN" in user_roles
+            is_accessible = "ALL" in chunk.target_roles or any(r in chunk.target_roles for r in user_roles) or is_super
+            if not is_accessible:
+                continue
             visible_docs.append({
                 "title": chunk.doc_title,
                 "section": chunk.section,
-                "accessible": is_accessible,
+                "accessible": True,
                 "target_roles": chunk.target_roles
             })
             seen_titles.add(chunk.doc_title)

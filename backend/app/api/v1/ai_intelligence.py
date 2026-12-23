@@ -3,7 +3,7 @@ from datetime import datetime, date
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File
 from pydantic import BaseModel
 
-from backend.app.core.rbac import get_current_user, resolve_campus_context
+from backend.app.core.rbac import get_current_user, require_roles, resolve_campus_context
 from backend.app.models.user import User
 
 router = APIRouter(prefix="/ai", tags=["AI Academic Intelligence, OCR & Predictive Analytics"])
@@ -98,7 +98,7 @@ INTERVENTIONS: List[dict] = [
 @router.get("/early-warning", response_model=List[EarlyWarningIndicator])
 def get_early_warning_indicators(
     risk_level: Optional[str] = None,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"])),
     campus_id: str = Depends(resolve_campus_context)
 ):
     """
@@ -114,7 +114,7 @@ def get_early_warning_indicators(
 @router.post("/interventions", status_code=status.HTTP_201_CREATED)
 def assign_academic_intervention(
     payload: InterventionCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"])),
     campus_id: str = Depends(resolve_campus_context)
 ):
     """Assign targeted academic intervention following early-warning identification."""
@@ -141,7 +141,7 @@ def assign_academic_intervention(
 
 @router.get("/interventions")
 def get_academic_interventions(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "TEACHER"])),
     campus_id: str = Depends(resolve_campus_context)
 ):
     """Retrieve logged academic interventions and outcomes."""
@@ -168,7 +168,8 @@ class OCRVerifyRequest(BaseModel):
 @router.post("/ocr/process", response_model=OCRProcessResponse)
 def process_document_ocr(
     document_type: str = Query("BIRTH_CERTIFICATE", pattern="^(BIRTH_CERTIFICATE|TRANSFER_CERTIFICATE|TRANSCRIPT)$"),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
+    campus_id: str = Depends(resolve_campus_context)
 ):
     """
     Process admission document using Optical Character Recognition (OCR),
@@ -209,7 +210,8 @@ def process_document_ocr(
 @router.post("/ocr/verify")
 def verify_document_ocr(
     payload: OCRVerifyRequest,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
+    campus_id: str = Depends(resolve_campus_context)
 ):
     """Human-in-the-loop validation confirming or correcting OCR parsed fields."""
     return {
@@ -226,7 +228,7 @@ def verify_document_ocr(
 
 @router.get("/predict/admissions")
 def predict_admissions_intake(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
     campus_id: str = Depends(resolve_campus_context)
 ):
     """Statistical forecasting for upcoming academic year enrollment and conversion probability."""
@@ -253,7 +255,7 @@ def predict_admissions_intake(
 
 @router.get("/predict/finance")
 def predict_fee_collection(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN", "ACCOUNTANT"])),
     campus_id: str = Depends(resolve_campus_context)
 ):
     """Time-series revenue projection modeling fee installment collections and default risk."""
@@ -277,7 +279,7 @@ def predict_fee_collection(
 
 @router.get("/admin/stats")
 def get_ai_administration_metrics(
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"]))
 ):
     """Retrieve runtime AI telemetry, request throughput, and token consumption."""
     return {

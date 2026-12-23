@@ -43,6 +43,39 @@ CREATION_PERMISSIONS = {
     "TEACHER": ["STUDENT"],
 }
 
+
+def _caller_campus_ids(current_user: User) -> set[str]:
+    ids = {uc.campus_id for uc in (current_user.campuses or []) if uc.campus_id}
+    if current_user.default_campus_id:
+        ids.add(current_user.default_campus_id)
+    return ids
+
+
+def _validate_campus_affiliation(requested_campuses: List[Optional[str]], current_user: User) -> None:
+    if "SUPER_ADMIN" in get_user_roles(current_user):
+        return
+    allowed = _caller_campus_ids(current_user)
+    for cid in requested_campuses:
+        if cid and cid not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied: User is not affiliated with campus {cid}"
+            )
+
+
+def _ensure_shared_campus(target_user: User, current_user: User) -> None:
+    if "SUPER_ADMIN" in get_user_roles(current_user):
+        return
+    caller_campuses = _caller_campus_ids(current_user)
+    target_campuses = {uc.campus_id for uc in (target_user.campuses or []) if uc.campus_id}
+    if target_user.default_campus_id:
+        target_campuses.add(target_user.default_campus_id)
+    if not (caller_campuses & target_campuses):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Target user belongs to another campus."
+        )
+
 class DirectUserCreateRequest(BaseModel):
     email: EmailStr
     full_name: str
@@ -106,15 +139,23 @@ class ProvisionStudentParentResponse(BaseModel):
 def list_users(
     role: Optional[str] = None,
     campus_id: Optional[str] = None,
-    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "SCHOOL_ADMIN"])),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
     db: Session = Depends(get_db)
 ):
     query = db.query(User).filter(User.is_active == True)
     
     user_roles = get_user_roles(current_user)
     if "SUPER_ADMIN" not in user_roles:
-        permitted_campus_ids = [uc.campus_id for uc in current_user.campuses]
-        query = query.join(UserCampus).filter(UserCampus.campus_id.in_(permitted_campus_ids))
+        permitted_campus_ids = list(_caller_campus_ids(current_user))
+        if campus_id:
+            if campus_id not in permitted_campus_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Access denied: User is not affiliated with campus {campus_id}"
+                )
+            query = query.join(UserCampus).filter(UserCampus.campus_id == campus_id)
+        else:
+            query = query.join(UserCampus).filter(UserCampus.campus_id.in_(permitted_campus_ids))
     elif campus_id:
         query = query.join(UserCampus).filter(UserCampus.campus_id == campus_id)
 
@@ -191,6 +232,7 @@ def create_user_standard(
             detail="Password must be at least 8 characters long."
         )
 
+    _validate_campus_affiliation([req.default_campus_id, *req.campus_ids], current_user)
     campus_id = req.default_campus_id or (req.campus_ids[0] if req.campus_ids else current_user.default_campus_id)
     org_id = req.organization_id or current_user.organization_id
 
@@ -307,6 +349,7 @@ def direct_create_user(
             detail="Password must be at least 8 characters long."
         )
 
+    _validate_campus_affiliation([req.campus_id], current_user)
     campus_id = req.campus_id or current_user.default_campus_id
     new_user = User(
         id=str(uuid.uuid4()),
@@ -369,12 +412,14 @@ def create_student_account(
     caller_roles = get_user_roles(current_user)
     
     # 1. Enforce RBAC: Caller must be Teacher or higher administration
-    allowed_creators = ["TEACHER", "ADMIN", "PRINCIPAL", "SCHOOL_ADMIN", "SUPER_ADMIN"]
+    allowed_creators = ["TEACHER", "ADMIN", "SCHOOL_ADMIN", "SUPER_ADMIN"]
     if not any(r in caller_roles for r in allowed_creators):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Access Denied: Your role ({', '.join(caller_roles)}) is not permitted to create student accounts."
         )
+
+    _validate_campus_affiliation([req.campus_id], current_user)
 
     # 2. Check email uniqueness in Database
     email_clean = req.email.lower().strip()
@@ -396,6 +441,7 @@ def create_student_account(
             )
 
     # 4. Resolve campus
+    _validate_campus_affiliation([req.campus_id], current_user)
     campus_id = req.campus_id or current_user.default_campus_id
     if not campus_id and current_user.campuses:
         campus_id = current_user.campuses[0].campus_id
@@ -416,7 +462,15 @@ def create_student_account(
             detail="Password must be at least 8 characters long."
         )
 
-    # 7. Create database user
+    # 7. Create database user and persistent Student row
+    from datetime import date as date_type
+    from backend.app.models.erp import Student as StudentModel, SchoolClass as SchoolClassModel, ClassSection as ClassSectionModel
+    if db.query(StudentModel).filter(StudentModel.admission_number == adm_clean).first():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Student admission number '{adm_clean}' is already registered in the system."
+        )
+
     student_user = User(
         id=str(uuid.uuid4()),
         organization_id=current_user.organization_id,
@@ -428,14 +482,44 @@ def create_student_account(
         default_campus_id=campus_id,
         must_change_password=True
     )
-    db.add(student_user)
-    db.flush()
+    name_parts = req.full_name.strip().split()
+    first_n = name_parts[0]
+    last_n = " ".join(name_parts[1:]) if len(name_parts) > 1 else ""
+    dob_val = date_type.fromisoformat(req.date_of_birth[:10]) if req.date_of_birth else date_type(2010, 1, 1)
+    cls_row = db.query(SchoolClassModel).filter(SchoolClassModel.name == req.class_name).first()
+    sec_row = db.query(ClassSectionModel).filter(ClassSectionModel.name == req.section).first()
 
-    db.add(UserRole(user_id=student_user.id, role_id=student_role.id))
-    if campus_id:
-        db.add(UserCampus(user_id=student_user.id, campus_id=campus_id, is_primary=True))
+    try:
+        db.add(student_user)
+        db.flush()
 
-    db.commit()
+        db.add(UserRole(user_id=student_user.id, role_id=student_role.id))
+        if campus_id:
+            db.add(UserCampus(user_id=student_user.id, campus_id=campus_id, is_primary=True))
+        if campus_id and cls_row and sec_row:
+            db.add(StudentModel(
+                id=student_user.id,
+                campus_id=campus_id,
+                admission_number=adm_clean,
+                roll_number=str(len(STUDENTS) + 101),
+                first_name=first_n,
+                last_name=last_n,
+                date_of_birth=dob_val,
+                gender="UNSPECIFIED",
+                email=email_clean,
+                phone=req.phone or "",
+                class_id=cls_row.id,
+                section_id=sec_row.id,
+                admission_date=date_type.today(),
+                status="ACTIVE"
+            ))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to persist student account."
+        )
 
     # 8. Register in STUDENTS repository
     student_record = {
@@ -526,6 +610,7 @@ def update_user_status(
     if not target_user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
+    _ensure_shared_campus(target_user, current_user)
     caller_roles = get_user_roles(current_user)
     target_roles = [ur.role.name for ur in target_user.user_roles if ur.role]
 
@@ -584,6 +669,7 @@ def reset_user_password_admin(
     if not target_user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
+    _ensure_shared_campus(target_user, current_user)
     caller_roles = get_user_roles(current_user)
     target_roles = [ur.role.name for ur in target_user.user_roles if ur.role]
 
@@ -616,7 +702,7 @@ def reset_user_password_admin(
 
 @router.get("/roles", response_model=List[RoleResponse])
 def list_roles(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles(["SUPER_ADMIN", "ADMIN", "SCHOOL_ADMIN"])),
     db: Session = Depends(get_db)
 ):
     roles = db.query(Role).all()
