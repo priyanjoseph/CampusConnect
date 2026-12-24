@@ -311,3 +311,66 @@ def test_database_persistence_across_in_memory_reset_and_rollback(client: TestCl
     )
     assert fail_res.status_code == 500
     assert rollback_called["flag"] is True
+
+
+def test_student_user_id_ownership_assignments_and_invoices(client: TestClient, db, monkeypatch):
+    from fastapi import HTTPException
+    from backend.app.api.v1.core_erp import resolve_student_for_user
+
+    # 1. Existing unlinked student records remain user_id=None (no guessed auto-linking)
+    aryan_row = db.query(Student).filter(Student.id == "stu-aryan-01").first()
+    if aryan_row:
+        assert aryan_row.user_id is None
+
+    # 2. Student linked strictly by Student.user_id (with distinct Student.id and null email) accesses assignments & invoices
+    uid = f"usr-stu-uid-{uuid.uuid4().hex[:6]}"
+    uemail = f"uid.linked.{uuid.uuid4().hex[:6]}@campusconnect.edu"
+    user_obj = _ensure_user(db, uid, uemail, "Linked By UserId", "STUDENT", "c-downtown-01")
+
+    sid = f"stu-uid-{uuid.uuid4().hex[:6]}"
+    db.add(Student(
+        id=sid,
+        campus_id="c-downtown-01",
+        user_id=uid,
+        admission_number=f"ADM-UID-{uuid.uuid4().hex[:6].upper()}",
+        roll_number="501",
+        first_name="Linked",
+        last_name="Student",
+        date_of_birth=date(2010, 1, 1),
+        gender="FEMALE",
+        email=None,
+        class_id="class-gr10",
+        section_id="sec-10a",
+        admission_date=date.today(),
+        status="ACTIVE",
+    ))
+    db.commit()
+
+    hdrs = _login_headers(client, uemail, "CampusPass123!")
+    assert client.get("/api/v1/core/assignments", headers=hdrs).status_code == 200
+    assert client.get("/api/v1/core/finance/invoices", headers=hdrs).status_code == 200
+    # Still blocked from another student's records
+    assert client.get("/api/v1/core/finance/invoices?student_id=stu-aryan-01", headers=hdrs).status_code == 403
+
+    # 3. Unlinked student user (no user_id, id, or email match) gets 403 on assignments & invoices
+    unlinked_id = f"usr-stu-unlinked-{uuid.uuid4().hex[:6]}"
+    unlinked_email = f"unlinked.uid.{uuid.uuid4().hex[:6]}@campusconnect.edu"
+    _ensure_user(db, unlinked_id, unlinked_email, "Aryan Sharma", "STUDENT", "c-downtown-01")
+    unlinked_hdrs = _login_headers(client, unlinked_email, "CampusPass123!")
+    assert client.get("/api/v1/core/assignments", headers=unlinked_hdrs).status_code == 403
+    assert client.get("/api/v1/core/finance/invoices", headers=unlinked_hdrs).status_code == 403
+
+    # 4. Duplicate user_id ownership raises 403
+    class _DupQuery:
+        def filter(self, *args, **kwargs):
+            return self
+        def all(self):
+            return [
+                Student(id="dup-1", campus_id="c-downtown-01", user_id=uid, admission_number="A1", first_name="A", last_name="B", date_of_birth=date(2010,1,1), gender="M", class_id="class-gr10", section_id="sec-10a", admission_date=date.today(), status="ACTIVE"),
+                Student(id="dup-2", campus_id="c-downtown-01", user_id=uid, admission_number="A2", first_name="A", last_name="B", date_of_birth=date(2010,1,1), gender="M", class_id="class-gr10", section_id="sec-10a", admission_date=date.today(), status="ACTIVE"),
+            ]
+
+    monkeypatch.setattr(db, "query", lambda model: _DupQuery())
+    with pytest.raises(HTTPException) as exc_info:
+        resolve_student_for_user(user_obj, db)
+    assert exc_info.value.status_code == 403

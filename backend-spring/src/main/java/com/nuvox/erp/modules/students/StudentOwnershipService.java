@@ -45,6 +45,14 @@ public class StudentOwnershipService {
             throw new AccessDeniedException("Student ownership could not be verified");
         }
 
+        List<Student> userIdMatches = studentRepository.findByUserId(currentUser.getId());
+        if (userIdMatches.size() > 1) {
+            throw new AccessDeniedException("Student ownership could not be uniquely verified");
+        }
+        if (userIdMatches.size() == 1) {
+            return userIdMatches.get(0);
+        }
+
         Optional<Student> exactMatch = studentRepository.findById(currentUser.getId());
         if (exactMatch.isPresent()) {
             return exactMatch.get();

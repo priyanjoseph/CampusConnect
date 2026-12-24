@@ -459,13 +459,35 @@ def resolve_student_for_user(user: Optional[User], db: Optional[Session] = None)
             detail="Student ownership could not be verified."
         )
 
-    # 1. Check real StudentModel rows in database first
+    # 1. Check real StudentModel rows in database first (exact user_id, then exact Student.id)
     if db is not None:
         try:
+            db_user_matches = db.query(StudentModel).filter(StudentModel.user_id == user.id).all()
+            if len(db_user_matches) > 1:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Student ownership could not be uniquely verified."
+                )
+            if len(db_user_matches) == 1:
+                db_stu = db_user_matches[0]
+                return {
+                    "id": db_stu.id,
+                    "user_id": db_stu.user_id,
+                    "campus_id": db_stu.campus_id,
+                    "admission_number": db_stu.admission_number,
+                    "first_name": db_stu.first_name,
+                    "last_name": db_stu.last_name,
+                    "full_name": f"{db_stu.first_name} {db_stu.last_name}".strip(),
+                    "email": db_stu.email,
+                    "class_id": db_stu.class_id,
+                    "section_id": db_stu.section_id,
+                    "status": db_stu.status,
+                }
             db_exact = db.query(StudentModel).filter(StudentModel.id == user.id).first()
             if db_exact:
                 return {
                     "id": db_exact.id,
+                    "user_id": db_exact.user_id,
                     "campus_id": db_exact.campus_id,
                     "admission_number": db_exact.admission_number,
                     "first_name": db_exact.first_name,
@@ -476,6 +498,8 @@ def resolve_student_for_user(user: Optional[User], db: Optional[Session] = None)
                     "section_id": db_exact.section_id,
                     "status": db_exact.status,
                 }
+        except HTTPException:
+            raise
         except Exception:
             pass
 
@@ -1186,6 +1210,9 @@ class StudentCreate(BaseModel):
     first_name: Optional[str] = None
     lastName: Optional[str] = None
     last_name: Optional[str] = None
+    email: Optional[str] = None
+    user_id: Optional[str] = None
+    userId: Optional[str] = None
     classGrade: Optional[str] = "Grade 10"
     class_name: Optional[str] = None
     section: Optional[str] = "A"
@@ -1708,13 +1735,19 @@ def create_student(
     new_id = f"stu-{first.lower()}-{uuid.uuid4().hex[:6]}"
     adm_num = f"ADM-2026-{uuid.uuid4().hex[:6].upper()}"
     student_email = getattr(req, "email", None) or f"{first.lower()}.{last.lower()}.{uuid.uuid4().hex[:4]}@campusconnect.edu"
+    linked_user_id = req.userId or req.user_id
 
     # Persist directly into DB User, Role, UserCampus, and StudentModel
     try:
-        existing_user = db.query(User).filter((User.id == new_id) | (User.email == student_email)).first()
+        existing_user = (
+            db.query(User).filter(User.id == linked_user_id).first()
+            if linked_user_id
+            else db.query(User).filter((User.id == new_id) | (User.email == student_email)).first()
+        )
         if not existing_user:
+            effective_user_id = linked_user_id or new_id
             new_db_user = User(
-                id=new_id,
+                id=effective_user_id,
                 email=student_email,
                 full_name=full,
                 phone=req.emergencyPhone or req.emergency_contact_phone or "+1 555-0199",
@@ -1730,6 +1763,8 @@ def create_student(
             if student_role:
                 db.add(UserRole(user_id=new_db_user.id, role_id=student_role.id))
             db.add(UserCampus(user_id=new_db_user.id, campus_id=assigned_campus, is_primary=True))
+        else:
+            effective_user_id = existing_user.id
 
         if not db.query(StudentModel).filter(StudentModel.id == new_id).first():
             cls_row = db.query(SchoolClassModel).filter(SchoolClassModel.name == c_grade).first()
@@ -1738,6 +1773,7 @@ def create_student(
                 db.add(StudentModel(
                     id=new_id,
                     campus_id=assigned_campus,
+                    user_id=effective_user_id,
                     admission_number=adm_num,
                     roll_number=str(len(STUDENTS) + 1),
                     first_name=first,

@@ -70,6 +70,7 @@ class Student(Base):
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     campus_id = Column(String(36), ForeignKey("campuses.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), unique=True, nullable=True)
     admission_number = Column(String(50), unique=True, nullable=False, index=True)
     roll_number = Column(String(30), nullable=True)
     first_name = Column(String(100), nullable=False)

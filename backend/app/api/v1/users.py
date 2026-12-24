@@ -500,6 +500,7 @@ def create_student_account(
             db.add(StudentModel(
                 id=student_user.id,
                 campus_id=campus_id,
+                user_id=student_user.id,
                 admission_number=adm_clean,
                 roll_number=str(len(STUDENTS) + 101),
                 first_name=first_n,

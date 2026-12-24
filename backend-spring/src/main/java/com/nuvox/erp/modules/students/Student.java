@@ -21,6 +21,9 @@ public class Student {
     @Column(name = "campus_id", length = 36, nullable = false)
     private String campusId;
 
+    @Column(name = "user_id", length = 36, unique = true)
+    private String userId;
+
     @Column(name = "admission_number", length = 50, unique = true, nullable = false)
     private String admissionNumber;
 
