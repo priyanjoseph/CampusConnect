@@ -37,6 +37,9 @@ public class SecurityConfig {
     @Value("#{'${cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173}'.split(',')}")
     private List<String> allowedOrigins;
 
+    @Value("${ENABLE_API_DOCS:false}")
+    private boolean enableApiDocs;
+
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
         boolean isProd = environment.acceptsProfiles(Profiles.of("prod"));
@@ -56,7 +59,10 @@ public class SecurityConfig {
                     .requestMatchers(HttpMethod.POST, "/auth/login", "/auth/logout").permitAll()
                     .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll();
                 if (!isProd) {
-                    auth.requestMatchers("/h2-console/**", "/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
+                    auth.requestMatchers("/h2-console/**").permitAll();
+                }
+                if (!isProd || enableApiDocs) {
+                    auth.requestMatchers(HttpMethod.GET, "/api-docs/**", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
                 }
                 auth.anyRequest().authenticated();
             })
